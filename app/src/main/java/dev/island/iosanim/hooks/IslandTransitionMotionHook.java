@@ -481,6 +481,9 @@ final class IslandTransitionMotionHook {
         float impactArea = carryImpact ? impact.currentAreaOffset() : 0f;
         boolean impactOnMain = carryImpact && impact.main == main;
         boolean impactOnSmall = carryImpact && impact.main == small;
+        String mainPkg = sym.mGetPkgName != null ? (String) sym.mGetPkgName.invoke(main) : null;
+        boolean keepMainContent = !demoting && !impactOnSmall
+                && !(carryImpact && mainPkg != null && mainPkg.equals(impact.pkg));
         PillRect start = impactSnapshot != null
                 ? new PillRect(impactSnapshot.left - impactDx, impactSnapshot.top,
                         impactSnapshot.right - impactDx, impactSnapshot.bottom,
@@ -510,7 +513,7 @@ final class IslandTransitionMotionHook {
         WindowState ws = existing != null ? existing : new WindowState(main, name, now);
         ws.updateCandidate(main, name, now);
         ws.split = new SplitPlayback(sym, ws, window, main, small, start, big, end, x, y,
-                demoting, scale, now, impactDx, impactTx, impactTy, impactArea,
+                demoting, keepMainContent, scale, now, impactDx, impactTx, impactTy, impactArea,
                 impactOnMain, impactOnSmall);
         windowStates.put(window, ws);
         if (ws.split.wasSkippingDraw) window.setWillNotDraw(false);
@@ -830,7 +833,7 @@ final class IslandTransitionMotionHook {
         final float targetX, targetY, scale;
         final float impactDx, impactTx, impactTy, impactArea;
         final boolean hasImpactOnMain, hasImpactOnSmall;
-        final boolean demoting, wasSkippingDraw;
+        final boolean demoting, keepMainContent, wasSkippingDraw;
         final long startMs;
 
         final Background mainBg, smallBg;
@@ -840,7 +843,7 @@ final class IslandTransitionMotionHook {
 
         SplitPlayback(PluginSymbols sym, WindowState ws, View window, View main, View small,
                 PillRect start, PillRect big, PillRect end, float targetX, float targetY,
-                boolean demoting, float scale, long startMs,
+                boolean demoting, boolean keepMainContent, float scale, long startMs,
                 float impactDx, float impactTx, float impactTy, float impactArea,
                 boolean hasImpactOnMain, boolean hasImpactOnSmall)
                 throws Exception {
@@ -857,6 +860,7 @@ final class IslandTransitionMotionHook {
             this.targetX = targetX;
             this.targetY = targetY;
             this.demoting = demoting;
+            this.keepMainContent = keepMainContent;
             this.scale = scale;
             this.startMs = startMs;
             this.impactDx = impactDx;
@@ -905,17 +909,29 @@ final class IslandTransitionMotionHook {
                             ? shiftPillX(frame.small, smallFollowDx) : frame.small;
 
                     float tyBlend = 1f - smoothRange(ms, 0f, 220f);
-                    float mainImpactTx = hasImpactOnMain ? impactTx * follow : 0f;
+                    float mainImpactTx = keepMainContent
+                            ? (shiftedMain.centerX() - big.centerX()) * 0.88f
+                            : (hasImpactOnMain ? impactTx * follow : 0f);
                     float mainImpactTy = hasImpactOnMain ? impactTy * tyBlend : 0f;
                     float mainImpactArea = hasImpactOnMain ? impactArea * follow : Float.NaN;
                     float smallImpactTx = hasImpactOnSmall ? impactTx * follow : 0f;
                     float smallImpactTy = hasImpactOnSmall ? impactTy * tyBlend : 0f;
                     float smallImpactArea = hasImpactOnSmall ? impactArea * follow : Float.NaN;
 
-                    float reveal = frame.mainReveal;
-                    float oldAlpha = demoting ? 0 : frame.outgoingAlpha;
-                    float mainAlpha = oldAlpha + reveal;
-                    float mainBlur = 1 - oldAlpha - reveal;
+                    float mainAlpha;
+                    float mainBlur;
+                    if (keepMainContent) {
+                        // Continuing BigIsland app keeps its text visible with mild elastic squeeze/blur.
+                        float dip = smoothRange(ms, 0f, 150f) * (1f - smoothRange(ms, 170f, 380f));
+                        float pinchBlur = clamp((1f - shiftedMain.width() / Math.max(1f, big.width())) * 0.85f, 0f, 0.45f);
+                        mainAlpha = 1f;
+                        mainBlur = Math.max(0.24f * dip, pinchBlur);
+                    } else {
+                        float reveal = frame.mainReveal;
+                        float oldAlpha = demoting ? 0 : frame.outgoingAlpha;
+                        mainAlpha = oldAlpha + reveal;
+                        mainBlur = 1 - oldAlpha - reveal;
+                    }
                     sym.splitApi.apply(sym, main, shiftedMain, mainImpactTx, mainImpactTy, mainAlpha,
                             mainBlur, 0, 0, mainImpactArea);
                     if (demoting && frame.outgoingAlpha > 0) {

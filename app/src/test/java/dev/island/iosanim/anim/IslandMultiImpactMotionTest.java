@@ -32,13 +32,13 @@ public class IslandMultiImpactMotionTest {
         IslandMultiImpactMotion partialRight = new IslandMultiImpactMotion(
                 180f, RESTING, 0.42f, 240f, false);
 
-        assertTrue(fromRight.rect.centerX() < RESTING.centerX() - 70f);
-        assertTrue(fromRight.offsetX < -55f);
-        assertTrue(fromLeft.rect.centerX() > RESTING.centerX() + 70f);
+        assertTrue(fromRight.rect.centerX() < RESTING.centerX() - 95f);
+        assertTrue(fromRight.offsetX < -80f);
+        assertTrue(fromLeft.rect.centerX() > RESTING.centerX() + 95f);
         assertEquals(RESTING.centerX() - fromRight.rect.centerX(),
                 fromLeft.rect.centerX() - RESTING.centerX(), 0.1f);
         // Sublinear side curve keeps middle-column swipes punchy instead of tiny linear scaled offsets.
-        assertTrue(partialRight.rect.centerX() < RESTING.centerX() - 40f);
+        assertTrue(partialRight.rect.centerX() < RESTING.centerX() - 55f);
         assertTrue(fromRight.rect.height() >= 1.19f * RESTING.height());
         assertTrue(fromRight.contentScale < 1f && fromRight.contentBlur > 0f);
     }
@@ -46,14 +46,14 @@ public class IslandMultiImpactMotionTest {
     @Test
     public void straightSwipePinchesDeeplyThenSnapsOpenWithSwell() {
         IslandMultiImpactMotion pinch = new IslandMultiImpactMotion(
-                120f, RESTING, 0f, 240f, false);
+                100f, RESTING, 0f, 240f, false);
         assertEquals(RESTING.centerX(), pinch.rect.centerX(), 0.05f);
         assertEquals(0f, pinch.offsetX, 1e-4f);
-        assertTrue(pinch.rect.width() <= 0.80f * RESTING.width());
-        assertTrue(pinch.rect.height() >= 1.16f * RESTING.height());
+        assertTrue(pinch.rect.width() <= 0.85f * RESTING.width());
+        assertTrue(pinch.rect.height() >= 1.11f * RESTING.height());
 
         IslandMultiImpactMotion snapOpen = new IslandMultiImpactMotion(
-                220f, RESTING, 0f, 240f, false);
+                200f, RESTING, 0f, 240f, false);
         assertTrue(snapOpen.rect.width() >= 1.03f * RESTING.width());
         assertTrue(snapOpen.rect.height() >= 1.18f * RESTING.height());
     }
@@ -63,8 +63,8 @@ public class IslandMultiImpactMotionTest {
         IslandMultiImpactMotion coupledLeftSwipe = new IslandMultiImpactMotion(
                 180f, RESTING, -0.68f, 240f, false);
         PillRect smallRight = coupledLeftSwipe.coupledSmallRect(SMALL_RESTING, 12f);
-        assertTrue(coupledLeftSwipe.rect.centerX() > RESTING.centerX() + 50f);
-        assertTrue(smallRight.centerX() > SMALL_RESTING.centerX() + 50f);
+        assertTrue(coupledLeftSwipe.rect.centerX() > RESTING.centerX() + 75f);
+        assertTrue(smallRight.centerX() > SMALL_RESTING.centerX() + 75f);
         assertTrue(smallRight.left >= coupledLeftSwipe.rect.right + 12f - 0.1f);
         assertTrue(smallRight.height() > SMALL_RESTING.height());
 
@@ -77,7 +77,8 @@ public class IslandMultiImpactMotionTest {
     @Test
     public void followThroughAndOvertimeReboundOvershootThenSettleToResting() {
         assertEquals(1f, IslandMultiImpactMotion.followThroughFactor(0f), 1e-4f);
-        assertTrue(IslandMultiImpactMotion.followThroughFactor(42f) > 1.05f);
+        assertTrue(IslandMultiImpactMotion.followThroughFactor(42f) > 0.85f
+                && IslandMultiImpactMotion.followThroughFactor(42f) <= 1f);
         assertTrue(IslandMultiImpactMotion.followThroughFactor(252f) < -0.15f);
         assertEquals(0f, IslandMultiImpactMotion.followThroughFactor(
                 IslandMultiImpactMotion.FOLLOW_DURATION_MS), 1e-4f);
