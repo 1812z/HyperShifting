@@ -271,7 +271,8 @@ final class IslandFlightBridge {
 
         if ("close_app_end".equals(event)) {
             if (!isFreeform && pkg != null && !pkg.isEmpty()) {
-                coordinator.onCloseEnd(pkg);
+                Bundle end = !isInterrupted && !request.getBoolean("ignore") ? new Bundle(request) : null;
+                if (coordinator.onCloseEnd(pkg, end)) return null;
             }
             return chain.proceed();
         }
@@ -388,7 +389,8 @@ final class IslandFlightBridge {
             return null;
         }
         boolean logging = prefs.getBoolean(IslandPrefs.KEY_LOGGING, IslandPrefs.DEFAULT_LOGGING);
-        return coordinator.arm(target.packageName, duration, logging, target.pluginController);
+        return coordinator.arm(target.packageName, duration, logging, target.pluginController,
+                IslandPrefs.readHandoffOffsetMs(prefs));
     }
 
     // The AIDL body ends with a UTF-16 package string (including NUL and padding) and user id.

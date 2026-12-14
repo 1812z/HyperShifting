@@ -3,5 +3,6 @@
     <string name="desktop_duration_scale">桌面收拢时长倍率</string>
     <string name="island_duration_scale">岛内动画时长倍率</string>
     <string name="island_horizontal_follow">岛横向跟手</string>
+    <string name="handoff_offset_ms">上岛交接偏移（负值预动，正值延后）</string>
     <string name="module_description">Re-parameterizes the HyperOS Dynamic Island entry animation to follow iOS.</string>
 </resources>

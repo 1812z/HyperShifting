@@ -31,22 +31,26 @@ final class DeferredExpandCoordinator {
         final String pkg;
         final float durationScale;
         final boolean log;
+        final int handoffDelayMs;
         boolean confirmed;
         boolean startCaptured;
         boolean expandRequested;
         boolean seedReceived;
+        boolean delayedHandoffStarted;
         boolean finished;
         Object pluginController;
         Object startBundle;
+        Object delayedCloseEnd;
         ExpandTiming timing;
         Runnable fallbackTask;
         int fallbackRevision;
 
-        Entry(String pkg, float durationScale, boolean log, Object pluginController) {
+        Entry(String pkg, float durationScale, boolean log, Object pluginController, int handoffDelayMs) {
             this.pkg = pkg;
             this.durationScale = durationScale;
             this.log = log;
             this.pluginController = pluginController;
+            this.handoffDelayMs = Math.max(0, handoffDelayMs);
         }
     }
 
@@ -83,8 +87,12 @@ final class DeferredExpandCoordinator {
     }
 
     Entry arm(String pkg, float durationScale, boolean log, Object pluginController) {
+        return arm(pkg, durationScale, log, pluginController, 0);
+    }
+
+    Entry arm(String pkg, float durationScale, boolean log, Object pluginController, int handoffDelayMs) {
         if (pkg == null || pkg.isEmpty()) return null;
-        Entry entry = new Entry(pkg, durationScale, log, pluginController);
+        Entry entry = new Entry(pkg, durationScale, log, pluginController, handoffDelayMs);
         Entry displaced = null;
         Runnable cancelTask = null;
         synchronized (lock) {
@@ -150,7 +158,7 @@ final class DeferredExpandCoordinator {
                 fireImmediately = true;
                 cancelTask = entry.fallbackTask;
             } else if (entry.fallbackTask == null && !entry.expandRequested) {
-                scheduleFallbackLocked(entry, fallbackDelayMs(entry.durationScale));
+                scheduleFallbackLocked(entry, fallbackDelayMs(entry.durationScale) + entry.handoffDelayMs);
             }
         }
         if (cancelTask != null) scheduler.cancel(cancelTask);
@@ -177,18 +185,23 @@ final class DeferredExpandCoordinator {
             if (current == null || current.finished || !pkg.equals(current.pkg)) return false;
             if (mode == MODE_SEED_EMERGE) {
                 if (current.confirmed && !current.seedReceived && !current.expandRequested
+                        && !current.delayedHandoffStarted
                         && timing != null && timing.overlapMs > 0) {
                     current.seedReceived = true;
                     current.timing = timing;
                     // Home measures the remaining flight at the seed frame. Keep this deadline
                     // even if the stock close-start callback has yet to be delivered.
                     long remainingMs = Math.min(600, timing.overlapMs);
-                    scheduleFallbackLocked(current, remainingMs + HANDOFF_GRACE_MS);
+                    scheduleFallbackLocked(current, remainingMs + HANDOFF_GRACE_MS + current.handoffDelayMs);
                 }
                 return current.confirmed;
             }
             if (mode == MODE_EXPAND_NATIVE) {
                 current.timing = timing;
+                if (current.handoffDelayMs > 0 && !current.expandRequested) {
+                    startDelayedHandoffLocked(current);
+                    return true;
+                }
                 if (!current.confirmed || !current.startCaptured) {
                     current.expandRequested = true;
                     return true;
@@ -217,12 +230,17 @@ final class DeferredExpandCoordinator {
         return true;
     }
 
-    void onCloseEnd(String pkg) {
-        if (pkg == null || pkg.isEmpty()) return;
+    boolean onCloseEnd(String pkg, Object bundle) {
+        if (pkg == null || pkg.isEmpty()) return false;
         Entry done = null;
         Runnable cancelTask = null;
         synchronized (lock) {
-            if (current == null || current.finished || !pkg.equals(current.pkg)) return;
+            if (current == null || current.finished || !pkg.equals(current.pkg)) return false;
+            if (current.handoffDelayMs > 0 && current.confirmed && current.startCaptured && bundle != null) {
+                current.delayedCloseEnd = bundle;
+                startDelayedHandoffLocked(current);
+                return true;
+            }
             done = current;
             done.finished = true;
             current = null;
@@ -232,6 +250,7 @@ final class DeferredExpandCoordinator {
         if (done.startCaptured) {
             dispatch(done, "close_app_no_anim");
         }
+        return false;
     }
 
     void onInterrupt(String pkg) {
@@ -244,6 +263,12 @@ final class DeferredExpandCoordinator {
             current = null;
         }
         if (cancelTask != null) scheduler.cancel(cancelTask);
+    }
+
+    private void startDelayedHandoffLocked(Entry entry) {
+        if (entry.delayedHandoffStarted) return;
+        entry.delayedHandoffStarted = true;
+        scheduleFallbackLocked(entry, entry.handoffDelayMs);
     }
 
     private void scheduleFallbackLocked(Entry entry, long delayMs) {
@@ -270,5 +295,8 @@ final class DeferredExpandCoordinator {
 
     private void dispatch(Entry entry, String event) {
         dispatcher.dispatch(entry.pluginController, event, entry.startBundle, entry.timing);
+        if (entry.delayedCloseEnd != null) {
+            dispatcher.dispatch(entry.pluginController, "close_app_end", entry.delayedCloseEnd, null);
+        }
     }
 }

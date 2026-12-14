@@ -85,7 +85,7 @@ public class DeferredExpandTest {
         assertEquals(List.of(new Harness.Call(ctrl, "close_app_no_anim", bundle)), h.dispatches);
         assertEquals(List.of(TIMING), h.timings);
 
-        h.coordinator.onCloseEnd(PKG);
+        assertFalse(h.coordinator.onCloseEnd(PKG, new Object()));
         assertEquals(1, h.dispatches.size());
     }
 
@@ -144,7 +144,7 @@ public class DeferredExpandTest {
         var entry = h.coordinator.arm(PKG, 1.0f, false, ctrl);
         h.coordinator.onConfigResult(entry, true);
         assertTrue(h.coordinator.captureStart(PKG, ctrl, bundle));
-        h.coordinator.onCloseEnd(PKG);
+        assertFalse(h.coordinator.onCloseEnd(PKG, new Object()));
         assertTrue(h.delayed.get(0).cancelled);
         assertEquals(List.of(new Harness.Call(ctrl, "close_app_no_anim", bundle)), h.dispatches);
 
@@ -248,5 +248,44 @@ public class DeferredExpandTest {
         h.delayed.get(1).action.run();
         assertTrue(h.delayed.get(1).cancelled);
         assertEquals(1, h.dispatches.size());
+    }
+
+    @Test
+    public void positiveOffsetWaitsForHomeThenDelaysTheIslandAndItsCloseEnd() {
+        Harness h = new Harness();
+        Object ctrl = new Object();
+        Object start = new Object();
+        Object end = new Object();
+        var entry = h.coordinator.arm(PKG, 2f, false, ctrl, 300);
+        h.coordinator.onConfigResult(entry, true);
+        assertTrue(h.coordinator.captureStart(PKG, ctrl, start));
+        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_SEED_EMERGE, TIMING));
+        assertEquals(629L, h.delayed.get(1).delayMs);
+
+        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_EXPAND_NATIVE, TIMING));
+        assertEquals(300L, h.delayed.get(2).delayMs);
+        assertTrue(h.coordinator.onCloseEnd(PKG, end));
+        h.drainPosted();
+        assertTrue(h.dispatches.isEmpty());
+
+        h.fireDelayed();
+        assertEquals(List.of(new Harness.Call(ctrl, "close_app_no_anim", start),
+                new Harness.Call(ctrl, "close_app_end", end)), h.dispatches);
+    }
+
+    @Test
+    public void negativePreviewOffsetDoesNotAdvanceTheNativeHandoff() {
+        Harness h = new Harness();
+        Object ctrl = new Object();
+        Object start = new Object();
+        var entry = h.coordinator.arm(PKG, 2f, false, ctrl, -600);
+        h.coordinator.onConfigResult(entry, true);
+        assertTrue(h.coordinator.captureStart(PKG, ctrl, start));
+        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_SEED_EMERGE, TIMING));
+        assertEquals(329L, h.delayed.get(1).delayMs);
+        assertTrue(h.dispatches.isEmpty());
+        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_EXPAND_NATIVE, TIMING));
+        h.drainPosted();
+        assertEquals(List.of(new Harness.Call(ctrl, "close_app_no_anim", start)), h.dispatches);
     }
 }

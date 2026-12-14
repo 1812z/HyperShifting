@@ -24,6 +24,10 @@ public final class IslandPrefs {
     public static final float DEFAULT_DURATION_SCALE = 1.0f;
     public static final String KEY_ISLAND_HORIZONTAL_FOLLOW = "island_horizontal_follow";
     public static final boolean DEFAULT_ISLAND_HORIZONTAL_FOLLOW = true;
+    public static final String KEY_HANDOFF_OFFSET_MS = "handoff_offset_ms";
+    public static final int MIN_HANDOFF_OFFSET_MS = -600;
+    public static final int MAX_HANDOFF_OFFSET_MS = 300;
+    public static final int DEFAULT_HANDOFF_OFFSET_MS = 0;
 
     public static final String KEY_INITIAL_BLUR = "initial_blur_percent";
     public static final float DEFAULT_INITIAL_BLUR = 100f;
@@ -55,6 +59,12 @@ public final class IslandPrefs {
         float scale = preferences == null ? DEFAULT_DURATION_SCALE
                 : preferences.getFloat(key, DEFAULT_DURATION_SCALE);
         return scale >= 0.5f && scale <= 2f ? scale : DEFAULT_DURATION_SCALE;
+    }
+
+    public static int readHandoffOffsetMs(SharedPreferences preferences) {
+        int offset = preferences == null ? DEFAULT_HANDOFF_OFFSET_MS
+                : Math.round(preferences.getFloat(KEY_HANDOFF_OFFSET_MS, DEFAULT_HANDOFF_OFFSET_MS));
+        return Math.max(MIN_HANDOFF_OFFSET_MS, Math.min(MAX_HANDOFF_OFFSET_MS, offset));
     }
 
     private IslandPrefs() {

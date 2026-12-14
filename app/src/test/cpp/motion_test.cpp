@@ -49,7 +49,8 @@ void checkReference() {
         if (frame.triggerSeed && firstSeedMs < 0.f) firstSeedMs = ms;
         if (frame.triggerExpand && firstTriggerMs < 0.f) firstTriggerMs = ms;
         if (ms < 16.f) assert(!frame.triggerSeed);
-        if (ms < 280.f) assert(!frame.triggerExpand);
+        if (ms < 319.f) assert(!frame.triggerExpand);
+        if (frame.triggerExpand) assert(frame.app.alpha == 0.f);
         if (ms >= 220.f && ms < 333.f) {
             assert(frame.app.top >= config.target.top);
         }
@@ -60,7 +61,7 @@ void checkReference() {
     assert(midBlur > 0 && maxBlur >= midBlur);
     assert(maxStretch > 1.15f && maxAnchor > 0.99f);
     assert(firstSeedMs >= 20.f && firstSeedMs <= 45.f);
-    assert(firstTriggerMs >= 285.f && firstTriggerMs <= 320.f);
+    assert(firstTriggerMs >= 319.f && firstTriggerMs <= 333.f);
 
     const auto absorbed = motion.sample(333, 1);
     assert(absorbed.app.alpha == 0 && absorbed.blurRadius == 0 &&
@@ -163,7 +164,10 @@ void checkHandoff() {
                     maxBounceW = std::max(maxBounceW, frame.element.width);
                     maxBlur1220 = std::max(maxBlur1220, frame.blurRadius);
                     if (frame.triggerSeed) sawSeed = true;
-                    if (frame.triggerExpand) sawTrigger = true;
+                    if (frame.triggerExpand) {
+                        assert(frame.app.alpha <= .001f);
+                        sawTrigger = true;
+                    }
                     if (!defer) assert(!frame.triggerSeed && !frame.triggerExpand);
                     if (defer && start.alpha == 1.f) assert(frame.element.alpha == 0.f);
                     if (i == 1 && frame.app.alpha > 0.f) {

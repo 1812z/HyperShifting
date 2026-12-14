@@ -6,10 +6,8 @@ final class IslandSplitTrigger {
 
     private IslandSplitTrigger() {}
 
-    static boolean isAddedActivity(String state, boolean rebuilding) {
-        // A lower-priority third entry goes straight to Hidden. The two visible views still split.
-        return !rebuilding && ("BigIsland".equals(state) || "SmallIsland".equals(state)
-                || "Hidden".equals(state));
+    static boolean isVisibleAddition(Object added, Object main, Object small) {
+        return added != null && (added == main || added == small);
     }
 
     static boolean isMain(String event) {

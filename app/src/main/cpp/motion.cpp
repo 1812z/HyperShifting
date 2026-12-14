@@ -10,6 +10,8 @@ namespace {
 
 constexpr float kSeedTriggerU = .08f;
 constexpr float kExpandTriggerU = .88f;
+// SystemUI can finish Home's remote transition as soon as it expands the island.
+constexpr float kAppAbsorbedU = .96f;
 constexpr float kHandoffFraction = .12f;
 
 struct SpringState {
@@ -149,7 +151,7 @@ WindowFrame Motion::appAt(float time) const {
 
     // Dissolve inside the 74x74 punch-hole right as the real native island expands on top.
     const float handoffAlpha = mix(start_.alpha, 1.f, smooth(0.f, kHandoffFraction, u));
-    const float fadeOut = 1.f - smooth(.74f, .96f, u);
+    const float fadeOut = 1.f - smooth(.74f, kAppAbsorbedU, u);
     const float alpha = handoffAlpha * fadeOut;
     return {centerX - width * .5f, top, width, height, radius, alpha, rotation, anchor, 0.f, stretch};
 }
@@ -215,10 +217,11 @@ FlightFrame Motion::sample(float elapsedMs, float originalAlpha) const {
     const float flightSpanMs = std::max(profile::kDurationMs - startTimeMs, 1.f);
     const float uFlight = unit((time - startTimeMs) / flightSpanMs);
     output.seedSide = side_;
-    output.seedOverlapMs = std::max(60.f, (kExpandTriggerU - kSeedTriggerU) * flightSpanMs * c.timeScale);
+    output.seedOverlapMs = std::max(60.f, (kAppAbsorbedU - kSeedTriggerU) *
+                                            flightSpanMs * c.timeScale);
     output.triggerSeed = c.deferExpand && elapsedMs > 0.f && uFlight >= kSeedTriggerU;
     output.triggerExpand = c.deferExpand && elapsedMs > 0.f &&
-                           (uFlight >= kExpandTriggerU || elapsedMs >= duration);
+                           (uFlight >= kAppAbsorbedU || elapsedMs >= duration);
     if (elapsedMs <= 0.f) {
         output.app = start_;
         output.preserveAppTransform = true;

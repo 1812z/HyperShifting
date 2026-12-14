@@ -7,13 +7,14 @@ import org.junit.Test;
 
 public final class IslandSplitTriggerTest {
     @Test
-    public void aQueuedThirdActivitySplitsTheVisiblePairOnceItIsAdded() {
-        assertTrue(IslandSplitTrigger.isAddedActivity("Hidden", false));
-        assertTrue(IslandSplitTrigger.isAddedActivity("SmallIsland", false));
-        assertFalse(IslandSplitTrigger.isAddedActivity("Hidden", true));
-        assertFalse(IslandSplitTrigger.isAddedActivity("SmallIsland", true));
-        assertFalse(IslandSplitTrigger.isAddedActivity("AppExpanded", false));
-        assertFalse(IslandSplitTrigger.isAddedActivity("Expanded", false));
+    public void queuedNotificationDoesNotResplitTheVisiblePair() {
+        Object main = new Object();
+        Object small = new Object();
+        Object added = new Object();
+        assertFalse(IslandSplitTrigger.isVisibleAddition(added, main, small));
+        assertTrue(IslandSplitTrigger.isVisibleAddition(added, added, small));
+        assertTrue(IslandSplitTrigger.isVisibleAddition(added, main, added));
+        assertFalse(IslandSplitTrigger.isVisibleAddition(null, main, small));
     }
 
     @Test
