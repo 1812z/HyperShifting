@@ -52,4 +52,15 @@ public final class IslandSplitTriggerTest {
         assertFalse(IslandSplitTrigger.keepCandidate("SmallIslandToExpanded", 4));
         assertFalse(IslandSplitTrigger.keepCandidate("SmallIslandToHidden", 101));
     }
+
+    @Test
+    public void repeatedArrivalsKeepTheRevealButReopeningReleasesIt() {
+        assertTrue(IslandSplitTrigger.keepsSmallPlayback("AppExpandedToSmallIsland"));
+        assertTrue(IslandSplitTrigger.keepsSmallPlayback("InitToSmallIsland"));
+        assertTrue(IslandSplitTrigger.keepsSmallPlayback("BigIslandToSmallIsland"));
+        assertTrue(IslandSplitTrigger.keepsSmallPlayback("SmallIslandChanged"));
+        assertFalse(IslandSplitTrigger.keepsSmallPlayback("SmallIslandToAppExpanded"));
+        assertFalse(IslandSplitTrigger.keepsSmallPlayback("SmallIslandToExpanded"));
+        assertFalse(IslandSplitTrigger.keepsSmallPlayback("SmallIslandToHidden"));
+    }
 }

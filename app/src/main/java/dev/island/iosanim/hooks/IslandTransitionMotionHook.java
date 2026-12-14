@@ -101,6 +101,15 @@ final class IslandTransitionMotionHook {
                 installed.add(host.api().hook(resolved.bgOnDrawMethod)
                         .setId("island_metaball_stroke")
                         .intercept(this::onBackgroundDraw));
+                if (resolved.splitApi.updaterView != null && resolved.splitApi.updateBigIsland != null
+                        && resolved.splitApi.updateSmallIsland != null) {
+                    installed.add(host.api().hook(resolved.splitApi.updateBigIsland)
+                            .setId("island_big_content_frame")
+                            .intercept(resolved.splitApi::onContentUpdate));
+                    installed.add(host.api().hook(resolved.splitApi.updateSmallIsland)
+                            .setId("island_small_content_frame")
+                            .intercept(resolved.splitApi::onContentUpdate));
+                }
             } catch (Throwable error) {
                 for (XposedInterface.HookHandle handle : installed) {
                     try {
@@ -373,19 +382,21 @@ final class IslandTransitionMotionHook {
         WindowState ws = windowStates.get(window);
         if (ws != null && ws.split != null) {
             if ((view == ws.split.main && "BigIslandChanged".equals(name))
-                    || (view == ws.split.small && "SmallIslandChanged".equals(name))
+                    || (view == ws.split.small && IslandSplitTrigger.keepsSmallPlayback(name))
                     || (view != ws.split.main && view != ws.split.small
                             && IslandSplitTrigger.isRetiring(name))) return;
-            ws.split.finish();
+            // The incoming native transition is about to write this view. Restoring its
+            // outgoing delegate snapshot here can briefly show fully opaque text.
+            ws.split.finish(view);
             ws = windowStates.get(window);
         }
         if (ws != null && ws.single != null) {
-            if (view == ws.single.main && "BigIslandChanged".equals(name)) {
+            if (view == ws.single.main && IslandSplitTrigger.isMain(name)) {
                 ws.single.updateTarget(sym, view, target);
                 return;
             }
             if (view != ws.single.main && IslandSplitTrigger.isRetiring(name)) return;
-            ws.single.finish(true);
+            ws.single.finish(view != ws.single.main);
             ws = windowStates.get(window);
         }
         long now = SystemClock.uptimeMillis();
@@ -431,10 +442,8 @@ final class IslandTransitionMotionHook {
                 || !"BigIsland".equals(stateName(sym, main))
                 || !"SmallIsland".equals(stateName(sym, small))) return;
         WindowState current = windowStates.get(window);
-        if (current != null && current.split != null) {
-            if (current.split.main == main && current.split.small == small) return;
-            current.split.finish();
-        }
+        if (current != null && current.split != null
+                && current.split.main == main && current.split.small == small) return;
         Rect bounds = (Rect) sym.splitApi.bigRect.invoke(main, Boolean.TRUE);
         if (bounds == null || bounds.isEmpty()) return;
         int gap = (int) sym.mGetSpace.invoke(main);
@@ -458,7 +467,8 @@ final class IslandTransitionMotionHook {
         PillRect big = new PillRect(bounds.left, bounds.top, bounds.right, bounds.bottom,
                 bounds.height() / 2f, 1);
         boolean demoting = "BigIslandToSmallIsland".equals(name);
-        PillRect start = sym.splitApi.readBounds(sym, demoting ? small : main);
+        View outgoing = demoting ? small : main;
+        PillRect start = sym.splitApi.readBounds(sym, outgoing);
         if (start.width() < 1.5f * big.height() || start.alpha < .1f
                 || Math.abs(start.centerY() - big.centerY()) > big.height() * .4f
                 || Math.abs(start.height() - big.height()) > big.height() * .5f) start = big;
@@ -474,14 +484,16 @@ final class IslandTransitionMotionHook {
         WindowState existing = windowStates.get(window);
         if (existing != null) {
             if (existing.seed != null) existing.seed.finish(false);
-            if (existing.single != null) existing.single.finish(true);
-            if (existing.split != null) existing.split.finish();
+            if (existing.single != null) {
+                existing.single.finish(existing.single.main != main && existing.single.main != small);
+            }
+            if (existing.split != null) existing.split.finish(main, small);
         }
         pendingSingle = null;
         WindowState ws = existing != null ? existing : new WindowState(main, name, nowMs);
         ws.updateCandidate(main, name, nowMs);
         ws.split = new SplitPlayback(sym, ws, window, main, small, start, big, end, x, y,
-                demoting, splitSide, scale, nowMs);
+                demoting, sym.splitApi.readBigContentAlpha(sym, outgoing), splitSide, scale, nowMs);
         windowStates.put(window, ws);
         if (ws.split.wasSkippingDraw) window.setWillNotDraw(false);
         window.getViewTreeObserver().addOnPreDrawListener(ws.split);
@@ -607,7 +619,7 @@ final class IslandTransitionMotionHook {
             Object target) throws Exception {
         if (!window.isAttachedToWindow()) return;
         WindowState ws = windowStates.get(window);
-        if (ws != null && ws.split != null) return;
+        if (ws != null && (ws.split != null || ws.single != null)) return;
         if (sym.mGetCurrentSmallIslandState.invoke(window) != null
                 || sym.mGetCurrentExpandedState.invoke(window) != null) {
             return;
@@ -653,8 +665,6 @@ final class IslandTransitionMotionHook {
             startMs = now - Math.round(overlapMs * scale);
         }
 
-        if (ws != null && ws.single != null) ws.single.finish(true);
-        ws = windowStates.get(window);
         if (ws == null) {
             ws = new WindowState(view, name, now);
             windowStates.put(window, ws);
@@ -662,7 +672,15 @@ final class IslandTransitionMotionHook {
         SingleAppearPlayback single = new SingleAppearPlayback(
                 sym, ws, window, view, big, hole, tx, ty, side, overlapMs, scale, startMs);
         ws.single = single;
-        single.applyInitialFrame(sym, now);
+        try {
+            if (!single.applyFrame(sym, now)) {
+                single.finish(false);
+                return;
+            }
+        } catch (Throwable error) {
+            single.finish(true);
+            throw error;
+        }
         window.getViewTreeObserver().addOnPreDrawListener(single);
         window.addOnAttachStateChangeListener(single);
         window.invalidate();
@@ -702,7 +720,7 @@ final class IslandTransitionMotionHook {
         final WindowState ws;
         final View window, main, small;
         final PillRect start, big, end;
-        final float targetX, targetY, splitSide, scale;
+        final float targetX, targetY, outgoingAlpha, splitSide, scale;
         final boolean demoting, wasSkippingDraw;
         final long startMs;
 
@@ -714,7 +732,7 @@ final class IslandTransitionMotionHook {
 
         SplitPlayback(PluginSymbols sym, WindowState ws, View window, View main, View small,
                 PillRect start, PillRect big, PillRect end, float targetX, float targetY,
-                boolean demoting, float splitSide, float scale, long startMs)
+                boolean demoting, float outgoingAlpha, float splitSide, float scale, long startMs)
                 throws Exception {
             mainBg = new Background(sym, main);
             smallBg = new Background(sym, small);
@@ -729,6 +747,7 @@ final class IslandTransitionMotionHook {
             this.targetX = targetX;
             this.targetY = targetY;
             this.demoting = demoting;
+            this.outgoingAlpha = outgoingAlpha;
             this.splitSide = splitSide;
             this.scale = scale;
             this.startMs = startMs;
@@ -755,7 +774,7 @@ final class IslandTransitionMotionHook {
                                     + main.isShown() + "/" + stateName(sym, main) + " small="
                                     + small.isShown() + "/" + stateName(sym, small), null);
                         }
-                        finish();
+                        finish(main, small);
                         return true;
                     }
                     drewFrame = true;
@@ -764,15 +783,16 @@ final class IslandTransitionMotionHook {
                     float mainTy = frame.impactDy;
                     float areaFollow = Math.abs(splitSide) > 1e-3f ? frame.impactDx * 0.35f : Float.NaN;
                     float reveal = frame.mainReveal;
-                    float oldAlpha = demoting ? 0 : frame.outgoingAlpha;
+                    float fadedOutgoing = outgoingAlpha * frame.outgoingAlpha;
+                    float oldAlpha = demoting ? 0 : fadedOutgoing;
                     float mainAlpha = oldAlpha + reveal;
                     float mainBlur = 1 - oldAlpha - reveal;
                     sym.splitApi.apply(sym, main, frame.main, mainTx, mainTy, mainAlpha,
                             mainBlur, 0, 0, areaFollow);
                     if (demoting && frame.outgoingAlpha > 0) {
                         // Keep the original main content in place while it blurs away.
-                        sym.splitApi.apply(sym, small, frame.main, mainTx, mainTy, frame.outgoingAlpha,
-                                1 - frame.outgoingAlpha, 0, 0, Float.NaN);
+                        sym.splitApi.apply(sym, small, frame.main, mainTx, mainTy, fadedOutgoing,
+                                1 - fadedOutgoing, 0, 0, Float.NaN);
                     } else {
                         float tx = targetX + frame.small.centerX() - end.centerX();
                         float ty = targetY + frame.small.centerY() - end.centerY();
@@ -801,7 +821,7 @@ final class IslandTransitionMotionHook {
             return true;
         }
 
-        void finish() {
+        void finish(View... takingOver) {
             if (ws.split != this) return;
             ws.split = null;
             ViewTreeObserver observer = window.getViewTreeObserver();
@@ -813,7 +833,14 @@ final class IslandTransitionMotionHook {
             window.invalidate();
             PluginSymbols sym = symbols;
             if (sym == null) return;
+            sym.splitApi.releaseContentFrame(main);
+            sym.splitApi.releaseContentFrame(small);
             for (View view : new View[]{main, small}) {
+                boolean restore = true;
+                for (View successor : takingOver) {
+                    if (successor == view) restore = false;
+                }
+                if (!restore) continue;
                 try {
                     Object delegate = sym.mGetAnimatorDelegate.invoke(view);
                     if (delegate != null) sym.splitApi.restore.invoke(delegate);
@@ -830,7 +857,7 @@ final class IslandTransitionMotionHook {
         }
 
         @Override public void onViewDetachedFromWindow(View view) {
-            synchronized (stateLock) { finish(); }
+            synchronized (stateLock) { finish(main, small); }
         }
 
         @Override public void onViewAttachedToWindow(View view) {}
@@ -942,15 +969,16 @@ final class IslandTransitionMotionHook {
                     (updated[5] - updated[3]) * 0.5f, 1f);
         }
 
-        void applyInitialFrame(PluginSymbols sym, long now) throws Exception {
-            ensureViewsVisible();
+        boolean applyFrame(PluginSymbols sym, long now) throws Exception {
             float ms = Math.max(0f, (now - startMs) / scale);
-            if (ms >= durationMs) return;
+            if (ms >= durationMs) return false;
             IslandSingleAppearMotion frame = new IslandSingleAppearMotion(
                     ms, big, hole, side, overlapMs);
             sym.splitApi.applySingle(sym, main, frame.rect, targetX, targetY,
                     frame.contentAlpha, frame.contentBlur, frame.contentScale,
                     frame.areaLeftOffset, frame.areaRightOffset);
+            ensureViewsVisible();
+            return true;
         }
 
         private void ensureViewsVisible() {
@@ -974,18 +1002,14 @@ final class IslandTransitionMotionHook {
                         return true;
                     }
                     long now = SystemClock.uptimeMillis();
-                    float ms = (now - startMs) / scale;
-                    if (ms >= durationMs || !"BigIsland".equals(stateName(sym, main))) {
-                        if (ws.seed != null) ws.seed.finish(false);
+                    if (!"BigIsland".equals(stateName(sym, main))) {
+                        finish(false);
+                        return true;
+                    }
+                    if (!applyFrame(sym, now)) {
                         finish(true);
                         return true;
                     }
-                    ensureViewsVisible();
-                    IslandSingleAppearMotion frame = new IslandSingleAppearMotion(
-                            ms, big, hole, side, overlapMs);
-                    sym.splitApi.applySingle(sym, main, frame.rect, targetX, targetY,
-                            frame.contentAlpha, frame.contentBlur, frame.contentScale,
-                            frame.areaLeftOffset, frame.areaRightOffset);
                     if (ws.seed != null) ws.seed.finish(false);
                     main.invalidate();
                     window.postInvalidateOnAnimation();
@@ -1005,11 +1029,13 @@ final class IslandTransitionMotionHook {
             window.removeOnAttachStateChangeListener(this);
             if (ws.seed != null) ws.seed.finish(false);
             if (ws.split == null) windowStates.remove(window);
-            if (restoreDelegate && symbols != null) {
-                ensureViewsVisible();
+            PluginSymbols sym = symbols;
+            if (sym == null) return;
+            sym.splitApi.releaseContentFrame(main);
+            if (restoreDelegate) {
                 try {
-                    Object delegate = symbols.mGetAnimatorDelegate.invoke(main);
-                    if (delegate != null) symbols.splitApi.restore.invoke(delegate);
+                    Object delegate = sym.mGetAnimatorDelegate.invoke(main);
+                    if (delegate != null) sym.splitApi.restore.invoke(delegate);
                 } catch (Throwable error) {
                     host.log(Log.WARN, "Single appear restore failed", error);
                 }
@@ -1108,6 +1134,9 @@ final class IslandTransitionMotionHook {
     /** Use a fresh plugin snapshot for presentation only. Folme owns the actual end state. */
     private static final class SplitApi {
         final Method bigRect, snapshot, restore, update;
+        final Method updateBigIsland, updateSmallIsland;
+        final Field updaterView;
+        private final IdentityWeakMap<Object> contentFrames = new IdentityWeakMap<>();
         final Field updater;
         final Field x, y, alpha, left, right, top, bottom, bigAlpha, bigBlur, bigScale;
         final Field bigAreaLeft, bigAreaRight;
@@ -1120,6 +1149,9 @@ final class IslandTransitionMotionHook {
             restore = PluginSymbols.accessibleMethod(delegate, "scheduleUpdate");
             updater = PluginSymbols.accessibleField(delegate, "propertyUpdater");
             update = PluginSymbols.accessibleMethod(updaterClass, "update", props);
+            updateBigIsland = PluginSymbols.optionalMethod(updaterClass, "updateBigIsland", props);
+            updateSmallIsland = PluginSymbols.optionalMethod(updaterClass, "updateSmallIsland", props);
+            updaterView = PluginSymbols.optionalField(updaterClass, "view");
             x = PluginSymbols.accessibleField(props, "containerX");
             y = PluginSymbols.accessibleField(props, "containerTransY");
             alpha = PluginSymbols.accessibleField(props, "containerAlpha");
@@ -1135,6 +1167,30 @@ final class IslandTransitionMotionHook {
             smallAlpha = PluginSymbols.accessibleField(props, "smallIslandAlpha");
             smallBlur = PluginSymbols.accessibleField(props, "smallIslandBlur");
             smallScale = PluginSymbols.accessibleField(props, "smallIslandScale");
+        }
+
+        Object onContentUpdate(XposedInterface.Chain chain) throws Throwable {
+            // Folme continues to run its callbacks and update its own state. Its intermediate
+            // text alpha and blur must agree with the last frame presented by the playback.
+            Object frame = contentFrames.get(updaterView.get(chain.getThisObject()));
+            return frame == null || frame == chain.getArg(0)
+                    ? chain.proceed() : chain.proceed(new Object[]{frame});
+        }
+
+        void releaseContentFrame(View view) {
+            contentFrames.remove(view);
+        }
+
+        float readBigContentAlpha(PluginSymbols sym, View view) throws Exception {
+            if (sym.mGetBigIslandView == null
+                    || !(sym.mGetBigIslandView.invoke(view) instanceof View content)) return 1f;
+            float opacity = content.getAlpha();
+            return Float.isFinite(opacity) ? clamp(opacity, 0f, 1f) : 1f;
+        }
+
+        private void present(View view, Object delegate, Object props) throws Exception {
+            contentFrames.put(view, props);
+            update.invoke(updater.get(delegate), props);
         }
 
         PillRect readBounds(PluginSymbols sym, View view) throws Exception {
@@ -1167,7 +1223,7 @@ final class IslandTransitionMotionHook {
             smallAlpha.setFloat(props, smallOpacity);
             smallBlur.setFloat(props, bubbleBlur * .945f);
             smallScale.setFloat(props, 1 - .18f * bubbleBlur);
-            update.invoke(updater.get(delegate), props);
+            present(view, delegate, props);
         }
 
         void applySingle(PluginSymbols sym, View view, PillRect rect, float tx, float ty,
@@ -1187,7 +1243,7 @@ final class IslandTransitionMotionHook {
             bigScale.setFloat(props, mainScale);
             if (bigAreaLeft != null) bigAreaLeft.setFloat(props, areaLeft);
             if (bigAreaRight != null) bigAreaRight.setFloat(props, areaRight);
-            update.invoke(updater.get(delegate), props);
+            present(view, delegate, props);
         }
     }
 

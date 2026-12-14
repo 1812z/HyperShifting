@@ -31,6 +31,11 @@ final class IslandSplitTrigger {
         return "AppExpandedToSmallIsland".equals(event) || "InitToSmallIsland".equals(event);
     }
 
+    static boolean keepsSmallPlayback(String event) {
+        return "SmallIslandChanged".equals(event) || isDirectArrival(event)
+                || "BigIslandToSmallIsland".equals(event);
+    }
+
     static boolean isRetiring(String event) {
         return "SmallIslandToTempHidden".equals(event) || "SmallIslandToHidden".equals(event)
                 || "SmallIslandToDeleted".equals(event);
