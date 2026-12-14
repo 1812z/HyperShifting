@@ -52,7 +52,13 @@ public final class IslandSingleAppearMotion {
     }
 
     public IslandSingleAppearMotion(float ms, PillRect big, PillRect hole, float side, float overlapMs) {
-        float t = Math.max(0f, Math.min(DURATION_MS, mapElapsedMs(ms, overlapMs)));
+        this(ms, big, hole, side, overlapMs, 1f);
+    }
+
+    /** The desktop's overlap is already in wall-clock milliseconds. Scale only the island tail. */
+    public IslandSingleAppearMotion(float ms, PillRect big, PillRect hole, float side, float overlapMs,
+            float scale) {
+        float t = Math.max(0f, Math.min(DURATION_MS, mapElapsedMs(ms, overlapMs, scale)));
         float u = t / DURATION_MS;
         float bigW = Math.max(1f, big.width());
         float bigH = Math.max(1f, big.height());
@@ -85,8 +91,11 @@ public final class IslandSingleAppearMotion {
     }
 
     public static int durationMsForOverlap(float overlapMs) {
-        float clampedOverlap = clampOverlap(overlapMs);
-        return Math.round(DURATION_MS - DEFAULT_OVERLAP_MS + clampedOverlap);
+        return durationMsForOverlap(overlapMs, 1f);
+    }
+
+    public static int durationMsForOverlap(float overlapMs, float scale) {
+        return Math.round(clampOverlap(overlapMs) + (DURATION_MS - DEFAULT_OVERLAP_MS) * scale);
     }
 
     private static float clampOverlap(float overlapMs) {
@@ -94,13 +103,13 @@ public final class IslandSingleAppearMotion {
                 ? Math.max(60f, Math.min(600f, overlapMs)) : DEFAULT_OVERLAP_MS;
     }
 
-    private static float mapElapsedMs(float realMs, float overlapMs) {
+    private static float mapElapsedMs(float realMs, float overlapMs, float scale) {
         if (!(realMs > 0f)) return 0f;
         float clampedOverlap = clampOverlap(overlapMs);
         if (realMs <= clampedOverlap) {
             return realMs * (DEFAULT_OVERLAP_MS / clampedOverlap);
         }
-        return DEFAULT_OVERLAP_MS + (realMs - clampedOverlap);
+        return DEFAULT_OVERLAP_MS + (realMs - clampedOverlap) / scale;
     }
 
     private static float mix(float a, float b, float t) {

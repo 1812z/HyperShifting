@@ -5,6 +5,8 @@ import dev.island.iosanim.anim.IslandMetaballMath.PillRect;
 /** Compact-to-pair motion, in unscaled milliseconds and relative to the native end bounds. */
 public final class IslandSplitMotion {
     public static final int DURATION_MS = 560;
+    private static final float REVEAL_START_MS = 118f;
+    private static final float DESKTOP_LEAD_LIMIT_MS = 72f;
 
     // The right edge settles while the left edge is still drawn in. The bubble reaches
     // full height at separation, then overshoots before the main island does (f204–220).
@@ -67,8 +69,17 @@ public final class IslandSplitMotion {
         small = new PillRect(x - halfW, cy - halfH, x + halfW, cy + halfH,
                 Math.min(halfW, halfH), bud <= 0 ? 0 : 1);
         outgoingAlpha = 1 - smooth(ms, 0, 68);
-        smallReveal = smooth(ms, 118, 301);
+        smallReveal = smooth(ms, REVEAL_START_MS, 301);
         mainReveal = smooth(ms, 224, 475);
+    }
+
+    public static float timeAtDesktopHandoff(float elapsedMs, float scale) {
+        // Compress the initial tuck and bud emergence when Home has already reached the cutout.
+        // Ease back to the selected rate before content reveal and the rebound.
+        float leadMs = Math.min(REVEAL_START_MS * scale, DESKTOP_LEAD_LIMIT_MS);
+        float remaining = 1f - Math.min(1f, elapsedMs / leadMs);
+        float advance = REVEAL_START_MS - leadMs / scale;
+        return elapsedMs / scale + advance * (1f - remaining * remaining);
     }
 
     private static float mix(float a, float b, float t) {

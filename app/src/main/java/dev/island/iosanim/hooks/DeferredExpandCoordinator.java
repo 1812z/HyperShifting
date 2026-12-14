@@ -21,8 +21,10 @@ final class DeferredExpandCoordinator {
     }
 
     interface Dispatcher {
-        void dispatch(Object controller, String event, Object bundle);
+        void dispatch(Object controller, String event, Object bundle, ExpandTiming timing);
     }
+
+    record ExpandTiming(float side, int overlapMs) {}
 
     static final class Entry {
         final String pkg;
@@ -34,6 +36,7 @@ final class DeferredExpandCoordinator {
         boolean finished;
         Object pluginController;
         Object startBundle;
+        ExpandTiming timing;
         Runnable fallbackTask;
 
         Entry(String pkg, float durationScale, boolean log, Object pluginController) {
@@ -72,7 +75,7 @@ final class DeferredExpandCoordinator {
         }
         if (cancelTask != null) scheduler.cancel(cancelTask);
         if (displaced != null && displaced.confirmed && displaced.startCaptured) {
-            dispatcher.dispatch(displaced.pluginController, "close_app_no_anim", displaced.startBundle);
+            dispatch(displaced, "close_app_no_anim");
         }
     }
 
@@ -92,7 +95,7 @@ final class DeferredExpandCoordinator {
         if (cancelTask != null) scheduler.cancel(cancelTask);
         if (displaced != null && displaced.confirmed && displaced.startCaptured) {
             final Entry replay = displaced;
-            scheduler.post(() -> dispatcher.dispatch(replay.pluginController, "close_app_no_anim", replay.startBundle));
+            scheduler.post(() -> dispatch(replay, "close_app_no_anim"));
         }
         return entry;
     }
@@ -100,8 +103,6 @@ final class DeferredExpandCoordinator {
     void onConfigResult(Entry armed, boolean wroteDeferExpand) {
         if (armed == null) return;
         Runnable cancelTask = null;
-        Object replayController = null;
-        Object replayBundle = null;
         String replayEvent = null;
         synchronized (lock) {
             if (current != armed || armed.finished) return;
@@ -111,8 +112,6 @@ final class DeferredExpandCoordinator {
                     armed.finished = true;
                     current = null;
                     cancelTask = armed.fallbackTask;
-                    replayController = armed.pluginController;
-                    replayBundle = armed.startBundle;
                     replayEvent = "close_app_no_anim";
                 }
             } else {
@@ -120,18 +119,14 @@ final class DeferredExpandCoordinator {
                 current = null;
                 cancelTask = armed.fallbackTask;
                 if (armed.startCaptured) {
-                    replayController = armed.pluginController;
-                    replayBundle = armed.startBundle;
                     replayEvent = "close_app_start";
                 }
             }
         }
         if (cancelTask != null) scheduler.cancel(cancelTask);
         if (replayEvent != null) {
-            final Object ctrl = replayController;
-            final Object bundle = replayBundle;
             final String ev = replayEvent;
-            scheduler.post(() -> dispatcher.dispatch(ctrl, ev, bundle));
+            scheduler.post(() -> dispatch(armed, ev));
         }
     }
 
@@ -155,7 +150,7 @@ final class DeferredExpandCoordinator {
             }
         }
         if (fireImmediately) {
-            dispatcher.dispatch(entry.pluginController, "close_app_no_anim", entry.startBundle);
+            dispatch(entry, "close_app_no_anim");
             return true;
         }
         Runnable task = () -> onFallbackTimeout(entry);
@@ -179,7 +174,7 @@ final class DeferredExpandCoordinator {
         }
     }
 
-    boolean onSignal(String pkg, int mode) {
+    boolean onSignal(String pkg, int mode, ExpandTiming timing) {
         if (pkg == null || pkg.isEmpty()) return false;
         Entry done = null;
         Runnable cancelTask = null;
@@ -190,6 +185,7 @@ final class DeferredExpandCoordinator {
                 return current.confirmed;
             }
             if (mode == MODE_EXPAND_NATIVE) {
+                current.timing = timing;
                 if (!current.startCaptured) {
                     current.expandRequested = true;
                     return true;
@@ -211,10 +207,9 @@ final class DeferredExpandCoordinator {
         }
         if (cancelTask != null) scheduler.cancel(cancelTask);
         if (event != null) {
-            final Object ctrl = done.pluginController;
-            final Object bundle = done.startBundle;
+            final Entry entry = done;
             final String ev = event;
-            scheduler.post(() -> dispatcher.dispatch(ctrl, ev, bundle));
+            scheduler.post(() -> dispatch(entry, ev));
         }
         return true;
     }
@@ -232,7 +227,7 @@ final class DeferredExpandCoordinator {
         }
         if (cancelTask != null) scheduler.cancel(cancelTask);
         if (done.startCaptured) {
-            dispatcher.dispatch(done.pluginController, "close_app_no_anim", done.startBundle);
+            dispatch(done, "close_app_no_anim");
         }
     }
 
@@ -255,7 +250,11 @@ final class DeferredExpandCoordinator {
             current = null;
         }
         if (token.startCaptured) {
-            dispatcher.dispatch(token.pluginController, "close_app_no_anim", token.startBundle);
+            dispatch(token, "close_app_no_anim");
         }
+    }
+
+    private void dispatch(Entry entry, String event) {
+        dispatcher.dispatch(entry.pluginController, event, entry.startBundle, entry.timing);
     }
 }

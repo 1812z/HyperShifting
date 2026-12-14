@@ -81,6 +81,21 @@ public final class IslandMetaballMathTest {
     }
 
     @Test
+    public void slowPlaybackBudsWithinTheDesktopHandoffAndKeepsTheReboundRate() {
+        var main = new IslandMetaballMath.PillRect(258, 23, 776, 117, 47, 1);
+        var small = new IslandMetaballMath.PillRect(787, 23, 881, 117, 47, 1);
+        float slow = 2f;
+        assertEquals(0f, IslandSplitMotion.timeAtDesktopHandoff(0f, slow), .001f);
+        var bud = new IslandSplitMotion(IslandSplitMotion.timeAtDesktopHandoff(50f, slow),
+                main, main, small, 0f);
+        assertTrue(bud.small.alpha > 0f);
+        assertTrue(bud.small.right > bud.main.right);
+        assertEquals(118f, IslandSplitMotion.timeAtDesktopHandoff(72f, slow), .001f);
+        assertEquals(268f, IslandSplitMotion.timeAtDesktopHandoff(372f, slow), .001f);
+        assertEquals(100f, IslandSplitMotion.timeAtDesktopHandoff(50f, .5f), .001f);
+    }
+
+    @Test
     public void bubbleOvershootsFirstAndBothReturnToNativeBounds() {
         var main = new IslandMetaballMath.PillRect(363, 29, 804, 135, 53, 1);
         var small = new IslandMetaballMath.PillRect(816, 29, 922, 135, 53, 1);

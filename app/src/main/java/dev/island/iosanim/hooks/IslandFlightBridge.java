@@ -195,14 +195,16 @@ final class IslandFlightBridge {
         }
     }
 
-    private void dispatchEvent(Object pluginController, String eventName, Object bundleObj) {
+    private void dispatchEvent(Object pluginController, String eventName, Object bundleObj,
+            DeferredExpandCoordinator.ExpandTiming timing) {
         if (pluginController == null) return;
         Bundle bundle = bundleObj instanceof Bundle b ? b : null;
         if ("close_app_no_anim".equals(eventName) && bundle != null) {
             String pkg = bundle.getString("packageName");
             if (pkg != null && !pkg.isEmpty()) {
                 SeedGeometry geom = geometryFor(pkg);
-                transitionHook.onNativeExpand(pkg, Float.NaN, 0,
+                transitionHook.onNativeExpand(pkg, timing == null ? Float.NaN : timing.side(),
+                        timing == null ? 0 : timing.overlapMs(),
                         geom != null ? new Rect(geom.hole) : null,
                         geom != null ? new Rect(geom.target) : null);
             }
@@ -351,20 +353,18 @@ final class IslandFlightBridge {
             String pkg = new String(rawPkg, StandardCharsets.US_ASCII);
             Context sysui = (Context) context.get(controller.invoke(proxy));
             if (sysui == null || !isSelectedHome(sysui, caller)) return Boolean.FALSE;
-            boolean accepted = coordinator.onSignal(pkg, mode);
-            if (accepted) {
+            boolean accepted = coordinator.onSignal(pkg, mode,
+                    mode == DeferredExpandCoordinator.MODE_EXPAND_NATIVE
+                            ? new DeferredExpandCoordinator.ExpandTiming(side, overlapMs) : null);
+            if (accepted && mode == DeferredExpandCoordinator.MODE_SEED_EMERGE) {
                 SeedGeometry geom = geometryFor(pkg);
                 Rect hole = geom != null ? new Rect(geom.hole) : null;
                 Rect target = geom != null ? new Rect(geom.target) : null;
-                if (mode == DeferredExpandCoordinator.MODE_SEED_EMERGE) {
-                    mainHandler.post(() -> {
-                        if (coordinator.isActiveFlight(pkg)) {
-                            transitionHook.onSeedEmerge(pkg, side, overlapMs, hole, target);
-                        }
-                    });
-                } else if (mode == DeferredExpandCoordinator.MODE_EXPAND_NATIVE) {
-                    mainHandler.post(() -> transitionHook.onNativeExpand(pkg, side, overlapMs, hole, target));
-                }
+                mainHandler.post(() -> {
+                    if (coordinator.isActiveFlight(pkg)) {
+                        transitionHook.onSeedEmerge(pkg, side, overlapMs, hole, target);
+                    }
+                });
             }
             return accepted;
         } catch (Throwable error) {

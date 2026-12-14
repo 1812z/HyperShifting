@@ -12,6 +12,8 @@ import java.util.List;
 public class DeferredExpandTest {
 
     private static final String PKG = "com.android.deskclock";
+    private static final DeferredExpandCoordinator.ExpandTiming TIMING =
+            new DeferredExpandCoordinator.ExpandTiming(-.8f, 297);
 
     private static final class Harness implements DeferredExpandCoordinator.Scheduler,
             DeferredExpandCoordinator.Dispatcher {
@@ -19,6 +21,7 @@ public class DeferredExpandTest {
         record Delayed(Runnable action, long delayMs, boolean cancelled) {}
 
         final List<Call> dispatches = new ArrayList<>();
+        final List<DeferredExpandCoordinator.ExpandTiming> timings = new ArrayList<>();
         final List<Runnable> posted = new ArrayList<>();
         final List<Delayed> delayed = new ArrayList<>();
         final DeferredExpandCoordinator coordinator = new DeferredExpandCoordinator(this, this);
@@ -45,8 +48,10 @@ public class DeferredExpandTest {
         }
 
         @Override
-        public void dispatch(Object controller, String event, Object bundle) {
+        public void dispatch(Object controller, String event, Object bundle,
+                DeferredExpandCoordinator.ExpandTiming timing) {
             dispatches.add(new Call(controller, event, bundle));
+            timings.add(timing);
         }
 
         void drainPosted() {
@@ -75,10 +80,11 @@ public class DeferredExpandTest {
         assertEquals(1, h.delayed.size());
         assertEquals(380L, h.delayed.get(0).delayMs);
 
-        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_EXPAND_NATIVE));
+        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_EXPAND_NATIVE, TIMING));
         assertTrue(h.delayed.get(0).cancelled);
         h.drainPosted();
         assertEquals(List.of(new Harness.Call(ctrl, "close_app_no_anim", bundle)), h.dispatches);
+        assertEquals(List.of(TIMING), h.timings);
 
         h.coordinator.onCloseEnd(PKG);
         assertEquals(1, h.dispatches.size());
@@ -109,7 +115,7 @@ public class DeferredExpandTest {
         var entry = h.coordinator.arm(PKG, 1.0f, false, ctrl);
         h.coordinator.onConfigResult(entry, true);
         assertTrue(h.coordinator.captureStart(PKG, ctrl, bundle));
-        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_FALLBACK_START));
+        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_FALLBACK_START, null));
         h.drainPosted();
         assertEquals(List.of(new Harness.Call(ctrl, "close_app_start", bundle)), h.dispatches);
     }
@@ -122,11 +128,12 @@ public class DeferredExpandTest {
 
         var entry = h.coordinator.arm(PKG, 1.0f, false, ctrl);
         h.coordinator.onConfigResult(entry, true);
-        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_EXPAND_NATIVE));
+        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_EXPAND_NATIVE, TIMING));
         assertTrue(h.dispatches.isEmpty());
 
         assertTrue(h.coordinator.captureStart(PKG, ctrl, bundle));
         assertEquals(List.of(new Harness.Call(ctrl, "close_app_no_anim", bundle)), h.dispatches);
+        assertEquals(List.of(TIMING), h.timings);
     }
 
     @Test
@@ -163,7 +170,7 @@ public class DeferredExpandTest {
         assertTrue(h.coordinator.captureStart(PKG, ctrl, bundle));
         h.coordinator.onInterrupt(PKG);
         assertTrue(h.delayed.get(0).cancelled);
-        assertFalse(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_EXPAND_NATIVE));
+        assertFalse(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_EXPAND_NATIVE, TIMING));
         h.drainPosted();
         h.fireDelayed();
         assertTrue(h.dispatches.isEmpty());
@@ -180,13 +187,13 @@ public class DeferredExpandTest {
         assertTrue(h.coordinator.captureStart(PKG, ctrl, bundle));
         assertTrue(h.coordinator.isActiveFlight(PKG));
 
-        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_SEED_EMERGE));
+        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_SEED_EMERGE, null));
         h.drainPosted();
         assertTrue(h.dispatches.isEmpty());
         assertFalse(h.delayed.get(0).cancelled);
         assertTrue(h.coordinator.isActiveFlight(PKG));
 
-        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_EXPAND_NATIVE));
+        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_EXPAND_NATIVE, TIMING));
         h.drainPosted();
         assertTrue(h.delayed.get(0).cancelled);
         assertFalse(h.coordinator.isActiveFlight(PKG));
