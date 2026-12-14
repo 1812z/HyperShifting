@@ -25,6 +25,7 @@ void checkReference() {
     float maxAnchor = 0.f;
     int maxBlur = 0;
     int midBlur = 0;
+    float firstSeedMs = -1.f;
     float firstTriggerMs = -1.f;
     for (int i = 0; i <= 20; ++i) {
         const float ms = 333.f * i / 20.f;
@@ -33,7 +34,7 @@ void checkReference() {
         assert(makeLayerTransform(frame.app, 590, 1280, tx));
         if (i == 0) {
             assert(frame.preserveAppTransform && frame.app.width == start.width);
-            assert(frame.blurRadius == 0 && !frame.triggerExpand);
+            assert(frame.blurRadius == 0 && !frame.triggerSeed && !frame.triggerExpand);
         } else if (i < 20) {
             assert(frame.app.width <= prevWidth + 0.5f);
             assert(frame.blurRadius >= 0 && frame.blurRadius <= 150);
@@ -45,7 +46,9 @@ void checkReference() {
             maxStretch = std::max(maxStretch, frame.app.stretchY);
             maxAnchor = std::max(maxAnchor, frame.app.cropAnchorY);
         }
+        if (frame.triggerSeed && firstSeedMs < 0.f) firstSeedMs = ms;
         if (frame.triggerExpand && firstTriggerMs < 0.f) firstTriggerMs = ms;
+        if (ms < 40.f) assert(!frame.triggerSeed);
         if (ms < 280.f) assert(!frame.triggerExpand);
         if (ms >= 220.f && ms < 333.f) {
             assert(frame.app.top >= config.target.top);
@@ -56,10 +59,12 @@ void checkReference() {
     }
     assert(midBlur > 0 && maxBlur >= midBlur);
     assert(maxStretch > 1.10f && maxAnchor > 0.99f);
+    assert(firstSeedMs >= 45.f && firstSeedMs <= 67.f);
     assert(firstTriggerMs >= 285.f && firstTriggerMs <= 320.f);
 
     const auto absorbed = motion.sample(333, 1);
-    assert(absorbed.app.alpha == 0 && absorbed.blurRadius == 0 && absorbed.triggerExpand);
+    assert(absorbed.app.alpha == 0 && absorbed.blurRadius == 0 &&
+           absorbed.triggerSeed && absorbed.triggerExpand);
     assert(absorbed.element.alpha == 0.f);
     assert(std::abs(center(absorbed.app) - config.holeX) < .5f);
     assert(absorbed.app.width <= config.seedWidth);
@@ -140,12 +145,13 @@ void checkHandoff() {
                 const auto first = motion.sample(0, start.alpha);
                 assert(first.preserveAppTransform && first.app.alpha == start.alpha);
                 assert(first.app.left == start.left && first.app.stretchY == start.stretchY);
-                assert(first.blurRadius == 0 && !first.triggerExpand);
+                assert(first.blurRadius == 0 && !first.triggerSeed && !first.triggerExpand);
 
                 float prevCenterX = center(start);
                 float prevTop = start.top;
                 float maxBounceW = 0.f;
                 int maxBlur1220 = 0;
+                bool sawSeed = false;
                 bool sawTrigger = false;
                 for (int i = 1; i <= 108; ++i) {
                     const float ms = i * 1000.f / 120;
@@ -156,8 +162,9 @@ void checkHandoff() {
                     assert(frame.blurRadius >= 0 && frame.blurRadius <= 150);
                     maxBounceW = std::max(maxBounceW, frame.element.width);
                     maxBlur1220 = std::max(maxBlur1220, frame.blurRadius);
+                    if (frame.triggerSeed) sawSeed = true;
                     if (frame.triggerExpand) sawTrigger = true;
-                    if (!defer) assert(!frame.triggerExpand);
+                    if (!defer) assert(!frame.triggerSeed && !frame.triggerExpand);
                     if (defer && start.alpha == 1.f) assert(frame.element.alpha == 0.f);
                     if (i == 1 && frame.app.alpha > 0.f) {
                         assert(std::abs(center(frame.app) - prevCenterX) < .15f * 1220.f);
@@ -174,6 +181,7 @@ void checkHandoff() {
                     prevCenterX = center(frame.app);
                     prevTop = frame.app.top;
                 }
+                assert(sawSeed == defer);
                 assert(sawTrigger == defer);
                 if (!defer) assert(maxBounceW > config.target.width * 1.03f);
                 assert(maxBlur1220 > 0 || start.alpha < 1.f);

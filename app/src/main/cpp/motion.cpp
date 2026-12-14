@@ -8,6 +8,7 @@
 namespace island {
 namespace {
 
+constexpr float kSeedTriggerU = .14f;
 constexpr float kExpandTriggerU = .88f;
 constexpr float kHandoffFraction = .12f;
 
@@ -207,6 +208,8 @@ FlightFrame Motion::sample(float elapsedMs, float originalAlpha) const {
     const float startTimeMs = phase_ * profile::kDurationMs;
     const float flightSpanMs = std::max(profile::kDurationMs - startTimeMs, 1.f);
     const float uFlight = unit((time - startTimeMs) / flightSpanMs);
+    output.seedSide = side_;
+    output.triggerSeed = c.deferExpand && elapsedMs > 0.f && uFlight >= kSeedTriggerU;
     output.triggerExpand = c.deferExpand && elapsedMs > 0.f &&
                            (uFlight >= kExpandTriggerU || elapsedMs >= duration);
     if (elapsedMs <= 0.f) {

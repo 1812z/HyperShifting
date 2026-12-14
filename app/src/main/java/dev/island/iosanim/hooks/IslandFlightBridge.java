@@ -46,8 +46,10 @@ final class IslandFlightBridge {
     private static final int SPRING = 1, NATIVE_ALPHA = 2, LOG = 4, DEFER_EXPAND = 8;
 
     private record Target(String packageName, Rect rect, long requestedAt, Object pluginController) {}
+    private record SeedGeometry(String packageName, Rect target, Rect hole, long updatedAt) {}
 
     private final AtomicReference<Target> pending = new AtomicReference<>();
+    private final AtomicReference<SeedGeometry> seedGeometry = new AtomicReference<>();
     private final SystemUiIslandRuntime.Host host;
     private final Method controller;
     private final Field context;
@@ -196,6 +198,14 @@ final class IslandFlightBridge {
     private void dispatchEvent(Object pluginController, String eventName, Object bundleObj) {
         if (pluginController == null) return;
         Bundle bundle = bundleObj instanceof Bundle b ? b : null;
+        if ("close_app_no_anim".equals(eventName) && bundle != null) {
+            String pkg = bundle.getString("packageName");
+            if (pkg != null && !pkg.isEmpty()) {
+                SeedGeometry geom = geometryFor(pkg);
+                transitionHook.onNativeExpand(pkg, Float.NaN, geom != null ? new Rect(geom.hole) : null,
+                        geom != null ? new Rect(geom.target) : null);
+            }
+        }
         dispatching.set(Boolean.TRUE);
         try {
             sendWindowAnimEvent.invoke(pluginController, eventName, false, false, bundle);
@@ -204,6 +214,13 @@ final class IslandFlightBridge {
         } finally {
             dispatching.set(Boolean.FALSE);
         }
+    }
+
+    private SeedGeometry geometryFor(String pkg) {
+        SeedGeometry geom = seedGeometry.get();
+        if (geom == null || !pkg.equals(geom.packageName)) return null;
+        if (SystemClock.uptimeMillis() - geom.updatedAt > 1500L) return null;
+        return geom;
     }
 
     private Object observeEvent(XposedInterface.Chain chain) throws Throwable {
@@ -221,6 +238,7 @@ final class IslandFlightBridge {
 
         if ("request_close_position".equals(event)) {
             coordinator.onRequestClosePosition(pkg);
+            mainHandler.post(() -> transitionHook.clearPendingSingleAppear(pkg));
             Object result = chain.proceed();
             if (isFreeform || isInterrupted) return result;
             try {
@@ -262,6 +280,7 @@ final class IslandFlightBridge {
                 || "anim_paused".equals(event) || "close_app_no_anim".equals(event)
                 || "open_app_error".equals(event) || "open_app_timeout".equals(event)) {
             coordinator.onInterrupt(pkg);
+            mainHandler.post(() -> transitionHook.clearPendingSingleAppear(pkg));
         }
         return chain.proceed();
     }
@@ -299,7 +318,7 @@ final class IslandFlightBridge {
             }
             Context sysui = (Context) context.get(controller.invoke(proxy));
             if (sysui != null && isSelectedHome(sysui, caller) && pending.compareAndSet(target, null)) {
-                wroteDefer = appendConfig(sysui, reply, target.rect, armed != null);
+                wroteDefer = appendConfig(sysui, reply, target.packageName, target.rect, armed != null);
             }
         } catch (Throwable error) {
             host.log(Log.WARN, "island close configuration unavailable", error);
@@ -325,10 +344,27 @@ final class IslandFlightBridge {
             int mode = data.readInt();
             byte[] rawPkg = data.createByteArray();
             if (rawPkg == null || rawPkg.length == 0 || rawPkg.length > 255) return Boolean.FALSE;
+            float side = data.dataAvail() >= 4
+                    ? Math.max(-1f, Math.min(1f, data.readInt() / 1000f)) : 0f;
             String pkg = new String(rawPkg, StandardCharsets.US_ASCII);
             Context sysui = (Context) context.get(controller.invoke(proxy));
             if (sysui == null || !isSelectedHome(sysui, caller)) return Boolean.FALSE;
-            return coordinator.onSignal(pkg, mode);
+            boolean accepted = coordinator.onSignal(pkg, mode);
+            if (accepted) {
+                SeedGeometry geom = geometryFor(pkg);
+                Rect hole = geom != null ? new Rect(geom.hole) : null;
+                Rect target = geom != null ? new Rect(geom.target) : null;
+                if (mode == DeferredExpandCoordinator.MODE_SEED_EMERGE) {
+                    mainHandler.post(() -> {
+                        if (coordinator.isActiveFlight(pkg)) {
+                            transitionHook.onSeedEmerge(pkg, side, hole, target);
+                        }
+                    });
+                } else if (mode == DeferredExpandCoordinator.MODE_EXPAND_NATIVE) {
+                    mainHandler.post(() -> transitionHook.onNativeExpand(pkg, side, hole, target));
+                }
+            }
+            return accepted;
         } catch (Throwable error) {
             host.log(Log.WARN, "island expand signal failed", error);
             return Boolean.FALSE;
@@ -384,7 +420,8 @@ final class IslandFlightBridge {
         return true;
     }
 
-    private boolean appendConfig(Context sysui, Parcel reply, Rect target, boolean deferExpand) {
+    private boolean appendConfig(Context sysui, Parcel reply, String pkgName, Rect target,
+            boolean deferExpand) {
         SharedPreferences prefs = host.preferences();
         if (prefs == null || !prefs.getBoolean(IslandPrefs.KEY_ENABLED, IslandPrefs.DEFAULT_ENABLED)) return false;
         int mode = prefs.getInt(IslandPrefs.KEY_PROFILE, IslandPrefs.DEFAULT_PROFILE);
@@ -452,6 +489,13 @@ final class IslandFlightBridge {
             throw failure;
         }
         boolean wroteDefer = (flags & DEFER_EXPAND) != 0;
+        if (wroteDefer) {
+            int halfW = seedWidth / 2;
+            int halfH = seedHeight / 2;
+            seedGeometry.set(new SeedGeometry(pkgName, new Rect(target),
+                    new Rect(cx - halfW, cy - halfH, cx - halfW + seedWidth, cy - halfH + seedHeight),
+                    SystemClock.uptimeMillis()));
+        }
         if ((flags & LOG) != 0) {
             host.log(Log.INFO, "Home close target " + target.toShortString()
                     + " hole=" + cx + "," + cy + " seed=" + seedWidth + "x" + seedHeight

@@ -32,8 +32,11 @@ struct FlightFrame {
     WindowFrame app, element;
     int blurRadius{};
     int displayBlurRadius{};
+    float seedSide{};
     // The initial app sample marks the handoff transaction for both surfaces.
     bool preserveAppTransform{};
+    // Signals SystemUI to emerge the punch-hole capsule while the app card is still flying.
+    bool triggerSeed{};
     // Signals SystemUI to run its native cutout-to-island expansion animation.
     bool triggerExpand{};
 };
@@ -44,7 +47,7 @@ bool startIslandFlight(const AParcel* reply, const LauncherElement& element,
                        AIBinder* proxy = nullptr, const char* packageName = nullptr,
                        uint32_t packageLen = 0);
 void sendIslandExpandSignal(AIBinder* proxy, const char* packageName, uint32_t packageLen,
-                            int32_t mode);
+                            int32_t mode, int32_t sideMilli = 0);
 void endIslandFlight();
 void onLayerRemoved(uint64_t generation, int32_t layerId);
 bool activeFlight(FlightGate* gate);

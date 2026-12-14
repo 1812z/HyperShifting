@@ -168,4 +168,28 @@ public class DeferredExpandTest {
         h.fireDelayed();
         assertTrue(h.dispatches.isEmpty());
     }
+
+    @Test
+    public void seedSignalLeavesDeferredExpandArmedUntilNativeExpand() {
+        Harness h = new Harness();
+        Object ctrl = new Object();
+        Object bundle = new Object();
+
+        var entry = h.coordinator.arm(PKG, 1.0f, false, ctrl);
+        h.coordinator.onConfigResult(entry, true);
+        assertTrue(h.coordinator.captureStart(PKG, ctrl, bundle));
+        assertTrue(h.coordinator.isActiveFlight(PKG));
+
+        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_SEED_EMERGE));
+        h.drainPosted();
+        assertTrue(h.dispatches.isEmpty());
+        assertFalse(h.delayed.get(0).cancelled);
+        assertTrue(h.coordinator.isActiveFlight(PKG));
+
+        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_EXPAND_NATIVE));
+        h.drainPosted();
+        assertTrue(h.delayed.get(0).cancelled);
+        assertFalse(h.coordinator.isActiveFlight(PKG));
+        assertEquals(List.of(new Harness.Call(ctrl, "close_app_no_anim", bundle)), h.dispatches);
+    }
 }

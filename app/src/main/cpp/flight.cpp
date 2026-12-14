@@ -33,6 +33,7 @@ constexpr int32_t kSpring = 1, kNativeAlpha = 2, kLog = 4, kDeferExpand = 8;
 constexpr transaction_code_t kExpandTrigger = 0x00495345;
 constexpr int32_t kExpandMagic = 0x49534c45;
 constexpr int32_t kModeExpandNative = 0;
+constexpr int32_t kModeSeedEmerge = 2;
 constexpr int64_t kBindLimit = 220'000'000;
 constexpr int64_t kTimeout = 1'500'000'000;
 
@@ -46,20 +47,27 @@ struct Flight {
     int64_t requested{}, started{};
     float minWidth{}, lastAlpha{};
     unsigned frames{};
-    bool log{}, reversing{}, expandSent{};
+    bool log{}, reversing{}, seedSent{}, expandSent{};
 };
 
 struct DeferredRelease {
     AIBinder* proxy{};
+    AIBinder* seedProxy{};
     char pkg[256]{};
     uint32_t len{};
     int32_t mode{};
+    int32_t sideMilli{};
     bool send{};
+    bool sendSeed{};
 
     ~DeferredRelease() {
-        if (send && proxy && len > 0) {
-            sendIslandExpandSignal(proxy, pkg, len, mode);
+        if (sendSeed && seedProxy && len > 0) {
+            sendIslandExpandSignal(seedProxy, pkg, len, kModeSeedEmerge, sideMilli);
         }
+        if (send && proxy && len > 0) {
+            sendIslandExpandSignal(proxy, pkg, len, mode, sideMilli);
+        }
+        if (seedProxy) AIBinder_decStrong(seedProxy);
         if (proxy) AIBinder_decStrong(proxy);
     }
 };
@@ -126,7 +134,20 @@ bool readConfig(const AParcel* parcel, MotionConfig& config, bool& log) {
     return true;
 }
 
-void queueExpandRelease(DeferredRelease& release) {
+void queueSeedRelease(DeferredRelease& release, float side) {
+    if (!flight.proxy || !flight.config.deferExpand || flight.seedSent || flight.packageLen == 0) {
+        return;
+    }
+    flight.seedSent = true;
+    AIBinder_incStrong(flight.proxy);
+    release.seedProxy = flight.proxy;
+    release.sendSeed = true;
+    release.sideMilli = std::clamp(static_cast<int32_t>(std::lround(side * 1000.f)), -1000, 1000);
+    release.len = flight.packageLen;
+    std::memcpy(release.pkg, flight.packageName, flight.packageLen + 1);
+}
+
+void queueExpandRelease(DeferredRelease& release, float side = 0.f) {
     if (!flight.proxy) return;
     release.proxy = flight.proxy;
     flight.proxy = nullptr;
@@ -134,6 +155,10 @@ void queueExpandRelease(DeferredRelease& release) {
         flight.expandSent = true;
         release.send = true;
         release.mode = kModeExpandNative;
+        if (!release.sendSeed) {
+            release.sideMilli =
+                    std::clamp(static_cast<int32_t>(std::lround(side * 1000.f)), -1000, 1000);
+        }
         release.len = flight.packageLen;
         std::memcpy(release.pkg, flight.packageName, flight.packageLen + 1);
     }
@@ -194,14 +219,15 @@ int64_t monotonicNanos() {
 }
 
 void sendIslandExpandSignal(AIBinder* proxy, const char* packageName, uint32_t packageLen,
-                            int32_t mode) {
+                            int32_t mode, int32_t sideMilli) {
     if (!proxy || !packageName || !packageLen || packageLen > 255) return;
     AParcel* in = nullptr;
     if (AIBinder_prepareTransaction(proxy, &in) != STATUS_OK || !in) return;
     if (AParcel_writeInt32(in, kExpandMagic) != STATUS_OK ||
         AParcel_writeInt32(in, mode) != STATUS_OK ||
         AParcel_writeByteArray(in, reinterpret_cast<const int8_t*>(packageName),
-                               static_cast<int32_t>(packageLen)) != STATUS_OK) {
+                               static_cast<int32_t>(packageLen)) != STATUS_OK ||
+        AParcel_writeInt32(in, sideMilli) != STATUS_OK) {
         AParcel_delete(in);
         return;
     }
@@ -237,6 +263,7 @@ bool startIslandFlight(const AParcel* reply, const LauncherElement& element,
             std::memcpy(flight.packageName, packageName, packageLen);
             flight.packageName[packageLen] = '\0';
             flight.packageLen = packageLen;
+            flight.seedSent = false;
             flight.expandSent = false;
         }
         active.store(true, std::memory_order_release);
@@ -330,9 +357,18 @@ bool sampleFlight(uint64_t generation, uintptr_t windowId, float w, float h,
         flight.minWidth = std::min(flight.minWidth, original.width);
         flight.lastAlpha = original.alpha;
         *output = flight.motion.sample((now - flight.started) / 1e6f, original.alpha);
+        if (output->triggerSeed) {
+            const bool firingSeed = !flight.seedSent && flight.proxy && flight.packageLen > 0;
+            queueSeedRelease(release, output->seedSide);
+            if (firingSeed && flight.log) {
+                __android_log_print(ANDROID_LOG_INFO, "IslandAnim",
+                                    "Home seed trigger frames=%u side=%.2f",
+                                    flight.frames, output->seedSide);
+            }
+        }
         if (output->triggerExpand) {
             const bool firing = !flight.expandSent && flight.proxy && flight.packageLen > 0;
-            queueExpandRelease(release);
+            queueExpandRelease(release, output->seedSide);
             if (firing && flight.log) {
                 __android_log_print(ANDROID_LOG_INFO, "IslandAnim",
                                     "Home expand trigger frames=%u", flight.frames);
@@ -351,9 +387,18 @@ bool previewFlight(uint64_t generation, FlightFrame* output) {
             return false;
         }
         *output = flight.motion.sample((now - flight.started) / 1e6f, flight.lastAlpha);
+        if (output->triggerSeed) {
+            const bool firingSeed = !flight.seedSent && flight.proxy && flight.packageLen > 0;
+            queueSeedRelease(release, output->seedSide);
+            if (firingSeed && flight.log) {
+                __android_log_print(ANDROID_LOG_INFO, "IslandAnim",
+                                    "Home seed trigger frames=%u side=%.2f",
+                                    flight.frames, output->seedSide);
+            }
+        }
         if (output->triggerExpand) {
             const bool firing = !flight.expandSent && flight.proxy && flight.packageLen > 0;
-            queueExpandRelease(release);
+            queueExpandRelease(release, output->seedSide);
             if (firing && flight.log) {
                 __android_log_print(ANDROID_LOG_INFO, "IslandAnim",
                                     "Home expand trigger frames=%u", flight.frames);

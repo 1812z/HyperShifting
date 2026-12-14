@@ -9,6 +9,7 @@ final class DeferredExpandCoordinator {
 
     static final int MODE_EXPAND_NATIVE = 0;
     static final int MODE_FALLBACK_START = 1;
+    static final int MODE_SEED_EMERGE = 2;
     static final long FALLBACK_BASE_MS = 380L;
 
     interface Scheduler {
@@ -171,6 +172,13 @@ final class DeferredExpandCoordinator {
         return true;
     }
 
+    boolean isActiveFlight(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        synchronized (lock) {
+            return current != null && !current.finished && current.confirmed && pkg.equals(current.pkg);
+        }
+    }
+
     boolean onSignal(String pkg, int mode) {
         if (pkg == null || pkg.isEmpty()) return false;
         Entry done = null;
@@ -178,6 +186,9 @@ final class DeferredExpandCoordinator {
         String event = null;
         synchronized (lock) {
             if (current == null || current.finished || !pkg.equals(current.pkg)) return false;
+            if (mode == MODE_SEED_EMERGE) {
+                return current.confirmed;
+            }
             if (mode == MODE_EXPAND_NATIVE) {
                 if (!current.startCaptured) {
                     current.expandRequested = true;
