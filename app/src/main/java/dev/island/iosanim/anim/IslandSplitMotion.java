@@ -36,6 +36,11 @@ public final class IslandSplitMotion {
     }
 
     public IslandSplitMotion(float ms, PillRect start, PillRect big, PillRect end, float side) {
+        this(ms, start, big, end, side, true);
+    }
+
+    public IslandSplitMotion(float ms, PillRect start, PillRect big, PillRect end, float side,
+            boolean horizontalFollow) {
         float h = big.height();
         float settle = smooth(ms, 0, 148);
         float tuck = Math.min(.90f * h, big.width() * .22f);
@@ -44,7 +49,7 @@ public final class IslandSplitMotion {
                 : Math.copySign((float) Math.pow(Math.abs(clampedSide), 0.65f), clampedSide);
         float mag = Math.abs(shapedSide);
         float u = ms / 540f;
-        impactDx = shapedSide * 0.135f * big.width() * RECOIL.at(u);
+        impactDx = horizontalFollow ? shapedSide * 0.135f * big.width() * RECOIL.at(u) : 0f;
         impactDy = mag * 0.040f * h * IMPACT_DY.at(u);
 
         float left = mix(start.left, big.left, settle) + tuck * LEFT.at(u) + impactDx;

@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 import dev.island.iosanim.ModuleApplication;
+import dev.island.iosanim.R;
 import dev.island.iosanim.anim.IosProfile;
 import dev.island.iosanim.config.IslandPrefs;
 import io.github.libxposed.service.XposedService;
@@ -64,8 +65,12 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
         addCheck("启用模块", IslandPrefs.KEY_ENABLED, IslandPrefs.DEFAULT_ENABLED);
         addChoice("曲线来源", IslandPrefs.KEY_PROFILE, IslandPrefs.DEFAULT_PROFILE,
                 new String[]{"iOS 实测曲线", "iOS 弹簧拟合", "HyperOS 原生"});
-        addSlider("时长倍率", IslandPrefs.KEY_DURATION_SCALE, IslandPrefs.DEFAULT_DURATION_SCALE,
-                0.5f, 2.0f, 0.05f, "×");
+        addSlider(getString(R.string.desktop_duration_scale), IslandPrefs.KEY_DESKTOP_DURATION_SCALE,
+                IslandPrefs.DEFAULT_DURATION_SCALE, 0.5f, 2.0f, 0.05f, "×");
+        addSlider(getString(R.string.island_duration_scale), IslandPrefs.KEY_ISLAND_DURATION_SCALE,
+                IslandPrefs.DEFAULT_DURATION_SCALE, 0.5f, 2.0f, 0.05f, "×");
+        addCheck(getString(R.string.island_horizontal_follow), IslandPrefs.KEY_ISLAND_HORIZONTAL_FOLLOW,
+                IslandPrefs.DEFAULT_ISLAND_HORIZONTAL_FOLLOW);
         addSlider("初始模糊度", IslandPrefs.KEY_INITIAL_BLUR, IslandPrefs.DEFAULT_INITIAL_BLUR,
                 0f, IslandPrefs.MAX_INITIAL_BLUR, 5f, "%");
         addChoice("收拢目标", IslandPrefs.KEY_TARGET_MODE, IslandPrefs.DEFAULT_TARGET_MODE,

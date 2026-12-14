@@ -385,8 +385,7 @@ final class IslandFlightBridge {
         }
         int mode = prefs.getInt(IslandPrefs.KEY_PROFILE, IslandPrefs.DEFAULT_PROFILE);
         if (mode != IslandPrefs.PROFILE_TABLE && mode != IslandPrefs.PROFILE_SPRING) return null;
-        float duration = prefs.getFloat(IslandPrefs.KEY_DURATION_SCALE, IslandPrefs.DEFAULT_DURATION_SCALE);
-        if (!(duration >= 0.5f && duration <= 2f)) return null;
+        float duration = IslandPrefs.readDurationScale(prefs, IslandPrefs.KEY_DESKTOP_DURATION_SCALE);
         if (prefs.getInt(IslandPrefs.KEY_ALPHA_MODE, IslandPrefs.DEFAULT_ALPHA_MODE) == IslandPrefs.ALPHA_NATIVE) {
             return null;
         }
@@ -428,8 +427,7 @@ final class IslandFlightBridge {
         if (prefs == null || !prefs.getBoolean(IslandPrefs.KEY_ENABLED, IslandPrefs.DEFAULT_ENABLED)) return false;
         int mode = prefs.getInt(IslandPrefs.KEY_PROFILE, IslandPrefs.DEFAULT_PROFILE);
         if (mode != IslandPrefs.PROFILE_TABLE && mode != IslandPrefs.PROFILE_SPRING) return false;
-        float duration = prefs.getFloat(IslandPrefs.KEY_DURATION_SCALE, IslandPrefs.DEFAULT_DURATION_SCALE);
-        if (!(duration >= 0.5f && duration <= 2f)) return false;
+        float duration = IslandPrefs.readDurationScale(prefs, IslandPrefs.KEY_DESKTOP_DURATION_SCALE);
         WindowMetrics metrics = sysui.getSystemService(WindowManager.class).getMaximumWindowMetrics();
         Rect display = metrics.getBounds();
         if (display.width() >= display.height() || !display.contains(target)) return false;

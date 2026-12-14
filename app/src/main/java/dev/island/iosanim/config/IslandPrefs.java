@@ -1,5 +1,7 @@
 package dev.island.iosanim.config;
 
+import android.content.SharedPreferences;
+
 /** Keys and defaults of the module's remote preference group. */
 public final class IslandPrefs {
 
@@ -16,9 +18,12 @@ public final class IslandPrefs {
     public static final int PROFILE_NATIVE = 2;
     public static final int DEFAULT_PROFILE = PROFILE_TABLE;
 
-    /** Multiplies the iOS duration (ms) so the user can trade fidelity for snappiness. */
-    public static final String KEY_DURATION_SCALE = "duration_scale";
+    // The original setting follows the app window. Island motion starts at its own default.
+    public static final String KEY_DESKTOP_DURATION_SCALE = "duration_scale";
+    public static final String KEY_ISLAND_DURATION_SCALE = "island_duration_scale";
     public static final float DEFAULT_DURATION_SCALE = 1.0f;
+    public static final String KEY_ISLAND_HORIZONTAL_FOLLOW = "island_horizontal_follow";
+    public static final boolean DEFAULT_ISLAND_HORIZONTAL_FOLLOW = true;
 
     public static final String KEY_INITIAL_BLUR = "initial_blur_percent";
     public static final float DEFAULT_INITIAL_BLUR = 100f;
@@ -45,6 +50,12 @@ public final class IslandPrefs {
 
     public static final String KEY_LOGGING = "logging";
     public static final boolean DEFAULT_LOGGING = true;
+
+    public static float readDurationScale(SharedPreferences preferences, String key) {
+        float scale = preferences == null ? DEFAULT_DURATION_SCALE
+                : preferences.getFloat(key, DEFAULT_DURATION_SCALE);
+        return scale >= 0.5f && scale <= 2f ? scale : DEFAULT_DURATION_SCALE;
+    }
 
     private IslandPrefs() {
     }

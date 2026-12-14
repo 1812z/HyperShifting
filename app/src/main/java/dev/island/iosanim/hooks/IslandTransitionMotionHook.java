@@ -476,7 +476,7 @@ final class IslandTransitionMotionHook {
         Object delegate = sym.mGetAnimatorDelegate.invoke(small);
         float islandScale = sym.fDelegateAnimScale == null ? 1 : sym.fDelegateAnimScale.getFloat(delegate);
         if (!Float.isFinite(islandScale) || islandScale <= .1f) return;
-        float scale = clamp(durationScalePref() * islandScale, .5f, 2f);
+        float scale = clamp(islandDurationScale() * islandScale, .5f, 2f);
         PendingSplitImpact splitImpact = pendingSplitImpact;
         pendingSplitImpact = null;
         long nowMs = SystemClock.uptimeMillis();
@@ -499,7 +499,7 @@ final class IslandTransitionMotionHook {
         ws.updateCandidate(main, name, nowMs);
         ws.split = new SplitPlayback(sym, ws, window, main, small, start, big, end, x, y,
                 demoting, sym.splitApi.readBigContentAlpha(sym, outgoing), splitSide, scale, nowMs,
-                desktopHandoff);
+                desktopHandoff, islandHorizontalFollow());
         windowStates.put(window, ws);
         if (ws.split.wasSkippingDraw) window.setWillNotDraw(false);
         window.getViewTreeObserver().addOnPreDrawListener(ws.split);
@@ -562,7 +562,7 @@ final class IslandTransitionMotionHook {
                 pendingSingle = null;
                 return;
             }
-            float scale = clamp(durationScalePref(), 0.5f, 2f);
+            float scale = islandDurationScale();
             float resolvedOverlap = overlapMs > 0 ? Math.max(60f, Math.min(600f, overlapMs))
                     : IslandSingleAppearMotion.DEFAULT_OVERLAP_MS;
             long now = SystemClock.uptimeMillis();
@@ -575,7 +575,8 @@ final class IslandTransitionMotionHook {
                 ws.seed.finish(false);
             }
             SingleSeedOverlay seed = new SingleSeedOverlay(
-                    ws, window, pkg, target, hole, side, resolvedOverlap, scale, now);
+                    ws, window, pkg, target, hole, islandHorizontalFollow() ? side : 0f,
+                    resolvedOverlap, scale, now);
             ws.seed = seed;
             pendingSingle = new PendingSingleAppear(pkg, side, resolvedOverlap, hole, target, now, now);
             if (seed.wasSkippingDraw) window.setWillNotDraw(false);
@@ -652,9 +653,9 @@ final class IslandTransitionMotionHook {
         Object delegate = sym.mGetAnimatorDelegate.invoke(view);
         float islandScale = sym.fDelegateAnimScale == null ? 1f : sym.fDelegateAnimScale.getFloat(delegate);
         if (!Float.isFinite(islandScale) || islandScale <= .1f) islandScale = 1f;
-        float scale = clamp(durationScalePref() * islandScale, .5f, 2f);
+        float scale = clamp(islandDurationScale() * islandScale, .5f, 2f);
 
-        float side = matchesSeed ? seed.side : pending.side;
+        float side = matchesSeed ? seed.side : (islandHorizontalFollow() ? pending.side : 0f);
         float overlapMs = matchesSeed ? seed.overlapMs : pending.overlapMs;
         PillRect hole = matchesSeed ? seed.hole : pending.hole;
         long startMs;
@@ -722,7 +723,7 @@ final class IslandTransitionMotionHook {
         final View window, main, small;
         final PillRect start, big, end;
         final float targetX, targetY, outgoingAlpha, splitSide, scale;
-        final boolean demoting, wasSkippingDraw, desktopHandoff;
+        final boolean demoting, wasSkippingDraw, desktopHandoff, horizontalFollow;
         final long startMs;
 
         final Background mainBg, smallBg;
@@ -734,7 +735,7 @@ final class IslandTransitionMotionHook {
         SplitPlayback(PluginSymbols sym, WindowState ws, View window, View main, View small,
                 PillRect start, PillRect big, PillRect end, float targetX, float targetY,
                 boolean demoting, float outgoingAlpha, float splitSide, float scale, long startMs,
-                boolean desktopHandoff)
+                boolean desktopHandoff, boolean horizontalFollow)
                 throws Exception {
             mainBg = new Background(sym, main);
             smallBg = new Background(sym, small);
@@ -754,6 +755,7 @@ final class IslandTransitionMotionHook {
             this.scale = scale;
             this.startMs = startMs;
             this.desktopHandoff = desktopHandoff;
+            this.horizontalFollow = horizontalFollow;
         }
 
         @Override public boolean onPreDraw() {
@@ -783,10 +785,12 @@ final class IslandTransitionMotionHook {
                         return true;
                     }
                     drewFrame = true;
-                    IslandSplitMotion frame = new IslandSplitMotion(ms, start, big, end, splitSide);
+                    IslandSplitMotion frame = new IslandSplitMotion(ms, start, big, end, splitSide,
+                            horizontalFollow);
                     float mainTx = frame.impactDx * 0.85f;
                     float mainTy = frame.impactDy;
-                    float areaFollow = Math.abs(splitSide) > 1e-3f ? frame.impactDx * 0.35f : Float.NaN;
+                    float areaFollow = horizontalFollow && Math.abs(splitSide) > 1e-3f
+                            ? frame.impactDx * 0.35f : Float.NaN;
                     float reveal = frame.mainReveal;
                     float fadedOutgoing = outgoingAlpha * frame.outgoingAlpha;
                     float oldAlpha = demoting ? 0 : fadedOutgoing;
@@ -1102,15 +1106,15 @@ final class IslandTransitionMotionHook {
         return profile != IslandPrefs.PROFILE_NATIVE;
     }
 
-    private float durationScalePref() {
+    private float islandDurationScale() {
+        return IslandPrefs.readDurationScale(host.preferences(), IslandPrefs.KEY_ISLAND_DURATION_SCALE);
+    }
+
+    private boolean islandHorizontalFollow() {
         SharedPreferences prefs = host.preferences();
-        if (prefs == null) {
-            return IslandPrefs.DEFAULT_DURATION_SCALE;
-        }
-        float scale = prefs.getFloat(IslandPrefs.KEY_DURATION_SCALE,
-                IslandPrefs.DEFAULT_DURATION_SCALE);
-        return Float.isFinite(scale) && scale >= 0.5f && scale <= 2.0f
-                ? scale : IslandPrefs.DEFAULT_DURATION_SCALE;
+        return prefs == null ? IslandPrefs.DEFAULT_ISLAND_HORIZONTAL_FOLLOW
+                : prefs.getBoolean(IslandPrefs.KEY_ISLAND_HORIZONTAL_FOLLOW,
+                        IslandPrefs.DEFAULT_ISLAND_HORIZONTAL_FOLLOW);
     }
 
     private static float clamp(float v, float min, float max) {

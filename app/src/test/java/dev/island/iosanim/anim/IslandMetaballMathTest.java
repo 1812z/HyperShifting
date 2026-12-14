@@ -268,4 +268,21 @@ public final class IslandMetaballMathTest {
         assertEquals(small.right, end.small.right, 0.01f);
         assertEquals(0f, end.impactDx, 1e-4f);
     }
+
+    @Test
+    public void disablingHorizontalFollowPreservesVerticalImpactAndBubbleTravel() {
+        var main = new IslandMetaballMath.PillRect(363, 29, 804, 135, 53, 1);
+        var small = new IslandMetaballMath.PillRect(816, 29, 922, 135, 53, 1);
+        var impact = new IslandSplitMotion(120, main, main, small, 1f);
+        var fixedSide = new IslandSplitMotion(120, main, main, small, 1f, false);
+        assertEquals(0f, fixedSide.impactDx, .001f);
+        assertEquals(impact.impactDy, fixedSide.impactDy, .001f);
+        assertEquals(impact.main.width(), fixedSide.main.width(), .001f);
+        assertEquals(impact.main.height(), fixedSide.main.height(), .001f);
+
+        var peak = new IslandSplitMotion(268, main, main, small, 1f, false);
+        var settled = new IslandSplitMotion(IslandSplitMotion.DURATION_MS, main, main, small, 1f, false);
+        assertTrue(peak.small.centerX() > settled.small.centerX());
+        assertTrue(peak.small.height() > settled.small.height());
+    }
 }

@@ -434,8 +434,7 @@ public final class SystemUiIslandRuntime {
         Object bounds = fInfoTaskBounds.get(info);
         float sourceWidth = bounds instanceof Rect && ((Rect) bounds).width() > 0
                 ? ((Rect) bounds).width() : width0;
-        float durationScale = preferences.getFloat(IslandPrefs.KEY_DURATION_SCALE,
-                IslandPrefs.DEFAULT_DURATION_SCALE);
+        float durationScale = IslandPrefs.readDurationScale(preferences, IslandPrefs.KEY_DESKTOP_DURATION_SCALE);
         return new IslandSession(controller, animator, IosProfile.load(), mode, durationScale,
                 sourceWidth,
                 fInfoCenterX.getFloat(info), fInfoCenterY.getFloat(info), width0, height0,
