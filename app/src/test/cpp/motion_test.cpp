@@ -48,7 +48,7 @@ void checkReference() {
         }
         if (frame.triggerSeed && firstSeedMs < 0.f) firstSeedMs = ms;
         if (frame.triggerExpand && firstTriggerMs < 0.f) firstTriggerMs = ms;
-        if (ms < 40.f) assert(!frame.triggerSeed);
+        if (ms < 16.f) assert(!frame.triggerSeed);
         if (ms < 280.f) assert(!frame.triggerExpand);
         if (ms >= 220.f && ms < 333.f) {
             assert(frame.app.top >= config.target.top);
@@ -58,8 +58,8 @@ void checkReference() {
         prevWidth = frame.app.width;
     }
     assert(midBlur > 0 && maxBlur >= midBlur);
-    assert(maxStretch > 1.10f && maxAnchor > 0.99f);
-    assert(firstSeedMs >= 45.f && firstSeedMs <= 67.f);
+    assert(maxStretch > 1.15f && maxAnchor > 0.99f);
+    assert(firstSeedMs >= 20.f && firstSeedMs <= 45.f);
     assert(firstTriggerMs >= 285.f && firstTriggerMs <= 320.f);
 
     const auto absorbed = motion.sample(333, 1);

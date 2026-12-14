@@ -8,7 +8,7 @@
 namespace island {
 namespace {
 
-constexpr float kSeedTriggerU = .14f;
+constexpr float kSeedTriggerU = .08f;
 constexpr float kExpandTriggerU = .88f;
 constexpr float kHandoffFraction = .12f;
 
@@ -102,35 +102,41 @@ WindowFrame Motion::appAt(float time) const {
     const float endScale = c.spring ? springScale(1.f) : profile::sample(lastVisible).scale;
     const float curScale = c.spring ? springScale(t) : iosSample.scale;
     const float iosProg = unit((baseScale - curScale) / std::max(baseScale - endScale, .05f));
-    const float midTargetW = std::min(start_.width, std::max(suctionW, c.screenWidth * endScale));
-    const float midWidth = mix(start_.width, midTargetW, iosProg);
-    const float width = mix(midWidth, suctionW, smooth(.55f, .95f, u));
+    const float squeeze = std::max(iosProg, smooth(0.f, .60f, u));
+    // Squeeze horizontal width well inside the emerging capsule before top contact so side-swiped
+    // card corners never protrude beyond the capsule or flatten into a 1:1 square.
+    const float neckW = std::min(start_.width,
+            std::max(suctionW, std::min(c.screenWidth * .100f, c.target.width * .28f)));
+    const float midWidth = mix(start_.width, neckW, squeeze);
+    const float width = mix(midWidth, suctionW, smooth(.30f, .88f, u));
 
-    // iOS up.P vertical elastic stretch (eta: 1.0 -> 1.17) relaxing back at tuck-in.
-    const float iosStretch = std::clamp(iosSample.stretchY, 1.f, 1.18f);
+    // Stretch vertically during ascent & suction, delaying height crop until inside the capsule.
+    const float iosStretch = std::clamp(
+            std::max(iosSample.stretchY, 1.f + .26f * smooth(.08f, .55f, u)), 1.f, 1.26f);
     const float stretch = std::clamp(
-            mix(mix(start_.stretchY, iosStretch, smooth(0.f, .25f, u)), 1.f, smooth(.75f, .96f, u)),
+            mix(mix(start_.stretchY, iosStretch, smooth(0.f, .24f, u)), 1.f, smooth(.80f, .98f, u)),
             .5f, 1.35f);
 
     const float naturalH = width * (start_.height / std::max(start_.width, 1.f)) *
                            (stretch / std::max(start_.stretchY, 1e-3f));
-    const float cropP = smooth(.38f, .90f, u);
+    const float cropP = smooth(.68f, .96f, u);
     const float height = mix(std::max(suctionH, naturalH), suctionH, cropP);
     const float anchor = mix(start_.cropAnchorY, 1.f, smooth(0.f, .30f, u));
 
     const float startCenter = start_.left + start_.width * .5f;
-    const float centerX = mix(startCenter, c.holeX, smooth(0.f, .86f, u));
+    const float topCenterX = mix(startCenter, c.holeX, smooth(0.f, .54f, u));
 
     // Full-screen starts follow the measured miniature detach before entering the punch-hole;
-    // top clamps at holeTop afterward so the card never pokes above the camera cutout.
+    // top eases cleanly after width narrows so card top stays narrower than the capsule.
     const float detachWeight = unit((start_.width / std::max(c.screenWidth, 1.f) - .75f) / .15f);
     const float detachTop = std::max(start_.top, iosSample.offsetY * c.screenHeight);
-    const float baseTop = mix(start_.top, holeTop, smooth(0.f, .48f, u));
-    const float top = std::max(baseTop, mix(baseTop, detachTop, detachWeight * (1.f - smooth(.35f, .52f, u))));
+    const float baseTop = mix(start_.top, holeTop, smooth(.06f, .65f, u));
+    const float top = std::max(baseTop, mix(baseTop, detachTop, detachWeight * (1.f - smooth(.44f, .65f, u))));
 
-    const float iosAngle = side_ >= 0.f ? iosSample.rightAngle * side_ : iosSample.leftAngle * (-side_);
-    const float tiltWeight = smooth(0.f, .20f, u) * (1.f - smooth(.85f, .98f, u));
-    const float rotation = start_.rotationDeg * (1.f - smooth(0.f, .40f, u)) + iosAngle * tiltWeight;
+    const float tiltAngle = -8.0f * side_;
+    const float tiltWeight = smooth(0.f, .20f, u) * (1.f - smooth(.58f, .92f, u));
+    const float rotation = start_.rotationDeg * (1.f - smooth(0.f, .40f, u)) + tiltAngle * tiltWeight;
+    const float centerX = topCenterX - height * .5f * std::sin(rotation * 0.01745329252f);
 
     // Scale the handoff corners with the card. Only round off the last, occluded
     // slice once both axes are close to the cutout, also on a reversed open.
@@ -209,6 +215,7 @@ FlightFrame Motion::sample(float elapsedMs, float originalAlpha) const {
     const float flightSpanMs = std::max(profile::kDurationMs - startTimeMs, 1.f);
     const float uFlight = unit((time - startTimeMs) / flightSpanMs);
     output.seedSide = side_;
+    output.seedOverlapMs = std::max(60.f, (kExpandTriggerU - kSeedTriggerU) * flightSpanMs * c.timeScale);
     output.triggerSeed = c.deferExpand && elapsedMs > 0.f && uFlight >= kSeedTriggerU;
     output.triggerExpand = c.deferExpand && elapsedMs > 0.f &&
                            (uFlight >= kExpandTriggerU || elapsedMs >= duration);

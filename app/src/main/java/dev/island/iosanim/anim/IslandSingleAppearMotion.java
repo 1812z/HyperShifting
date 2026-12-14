@@ -10,9 +10,10 @@ import dev.island.iosanim.anim.IslandMetaballMath.PillRect;
 public final class IslandSingleAppearMotion {
 
     public static final int DURATION_MS = 760;
+    public static final float DEFAULT_OVERLAP_MS = 240f;
 
-    private static final float SEED_BLEND_MS = 120f;
-    private static final float CENTER_BLEND_MS = 160f;
+    private static final float SEED_BLEND_MS = 95f;
+    private static final float CENTER_BLEND_MS = 140f;
     private static final float REVEAL_START_MS = 420f;
     private static final float REVEAL_ALPHA_END_MS = 580f;
     private static final float REVEAL_BLUR_SPAN_MS = 200f;
@@ -21,8 +22,8 @@ public final class IslandSingleAppearMotion {
 
     // Sampled every 40 ms across [0, 760] ms from normal-speed C2/C3/C10 measurements.
     private static final Curve WIDTH_SCALE = Curve.of(
-            0.150f, 0.230f, 0.315f, 0.405f, 0.495f,
-            0.585f, 0.680f, 0.775f, 0.865f, 0.905f,
+            0.150f, 0.255f, 0.360f, 0.460f, 0.555f,
+            0.640f, 0.715f, 0.790f, 0.865f, 0.905f,
             0.928f, 0.952f, 0.978f, 1.000f, 1.018f,
             1.028f, 1.032f, 1.022f, 1.010f, 1.000f);
 
@@ -47,7 +48,11 @@ public final class IslandSingleAppearMotion {
     public final float areaRightOffset;
 
     public IslandSingleAppearMotion(float ms, PillRect big, PillRect hole, float side) {
-        float t = Math.max(0f, Math.min(DURATION_MS, ms));
+        this(ms, big, hole, side, DEFAULT_OVERLAP_MS);
+    }
+
+    public IslandSingleAppearMotion(float ms, PillRect big, PillRect hole, float side, float overlapMs) {
+        float t = Math.max(0f, Math.min(DURATION_MS, mapElapsedMs(ms, overlapMs)));
         float u = t / DURATION_MS;
         float bigW = Math.max(1f, big.width());
         float bigH = Math.max(1f, big.height());
@@ -77,6 +82,25 @@ public final class IslandSingleAppearMotion {
 
         areaLeftOffset = contentAlpha * (rect.left - big.left) * AREA_FOLLOW;
         areaRightOffset = contentAlpha * (rect.right - big.right) * AREA_FOLLOW;
+    }
+
+    public static int durationMsForOverlap(float overlapMs) {
+        float clampedOverlap = clampOverlap(overlapMs);
+        return Math.round(DURATION_MS - DEFAULT_OVERLAP_MS + clampedOverlap);
+    }
+
+    private static float clampOverlap(float overlapMs) {
+        return overlapMs > 0f && Float.isFinite(overlapMs)
+                ? Math.max(60f, Math.min(600f, overlapMs)) : DEFAULT_OVERLAP_MS;
+    }
+
+    private static float mapElapsedMs(float realMs, float overlapMs) {
+        if (!(realMs > 0f)) return 0f;
+        float clampedOverlap = clampOverlap(overlapMs);
+        if (realMs <= clampedOverlap) {
+            return realMs * (DEFAULT_OVERLAP_MS / clampedOverlap);
+        }
+        return DEFAULT_OVERLAP_MS + (realMs - clampedOverlap);
     }
 
     private static float mix(float a, float b, float t) {

@@ -28,14 +28,32 @@ public class IslandSingleAppearMotionTest {
     @Test
     public void growsMidFlightAndPeaksVerticalSwellBeforeReveal() {
         IslandSingleAppearMotion midFlight = new IslandSingleAppearMotion(160f, BIG, HOLE, 1f);
-        assertEquals(0.495f * BIG.width(), midFlight.rect.width(), 1f);
-        assertEquals(HOLE.centerX(), midFlight.rect.centerX(), 0.5f);
+        assertEquals(0.555f * BIG.width(), midFlight.rect.width(), 1f);
         assertEquals(0f, midFlight.contentAlpha, 1e-4f);
 
         IslandSingleAppearMotion peak = new IslandSingleAppearMotion(360f, BIG, HOLE, 0f);
         assertEquals(1.20f * BIG.height(), peak.rect.height(), 0.5f);
         assertEquals(0f, peak.contentAlpha, 1e-4f);
         assertEquals(BIG.centerX(), peak.rect.centerX(), 0.05f);
+    }
+
+    @Test
+    public void shortFlightOverlapScalesSeedGrowthSoCapsuleLeadsCardEntry() {
+        float shortOverlapMs = 150f;
+        int totalMs = IslandSingleAppearMotion.durationMsForOverlap(shortOverlapMs);
+        assertEquals(670, totalMs);
+
+        IslandSingleAppearMotion atEntry = new IslandSingleAppearMotion(
+                100f, BIG, HOLE, 1f, shortOverlapMs);
+        assertTrue(atEntry.rect.width() > 0.50f * BIG.width());
+        assertEquals(0f, atEntry.contentAlpha, 1e-4f);
+
+        IslandSingleAppearMotion settled = new IslandSingleAppearMotion(
+                totalMs, BIG, HOLE, 1f, shortOverlapMs);
+        assertEquals(BIG.left, settled.rect.left, 0.05f);
+        assertEquals(BIG.right, settled.rect.right, 0.05f);
+        assertEquals(1f, settled.contentAlpha, 1e-4f);
+        assertEquals(0f, settled.contentBlur, 1e-4f);
     }
 
     @Test

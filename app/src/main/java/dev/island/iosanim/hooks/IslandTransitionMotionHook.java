@@ -498,7 +498,7 @@ final class IslandTransitionMotionHook {
         }
     }
 
-    void onSeedEmerge(String pkg, float side, Rect holeRect, Rect targetRect) {
+    void onSeedEmerge(String pkg, float side, int overlapMs, Rect holeRect, Rect targetRect) {
         if (pkg == null || pkg.isEmpty() || holeRect == null || holeRect.isEmpty()
                 || targetRect == null || targetRect.isEmpty()) {
             return;
@@ -526,6 +526,8 @@ final class IslandTransitionMotionHook {
                 return;
             }
             float scale = clamp(durationScalePref(), 0.5f, 2f);
+            float resolvedOverlap = overlapMs > 0 ? Math.max(60f, Math.min(600f, overlapMs))
+                    : IslandSingleAppearMotion.DEFAULT_OVERLAP_MS;
             long now = SystemClock.uptimeMillis();
             PillRect hole = toPillRect(holeRect);
             PillRect target = toPillRect(targetRect);
@@ -535,23 +537,28 @@ final class IslandTransitionMotionHook {
             } else if (ws.seed != null) {
                 ws.seed.finish(false);
             }
-            SingleSeedOverlay seed = new SingleSeedOverlay(ws, window, pkg, target, hole, side, scale, now);
+            SingleSeedOverlay seed = new SingleSeedOverlay(
+                    ws, window, pkg, target, hole, side, resolvedOverlap, scale, now);
             ws.seed = seed;
-            pendingSingle = new PendingSingleAppear(pkg, side, hole, target, now, scale, now);
+            pendingSingle = new PendingSingleAppear(pkg, side, resolvedOverlap, hole, target, now, scale, now);
             if (seed.wasSkippingDraw) window.setWillNotDraw(false);
             window.addOnAttachStateChangeListener(seed);
             window.invalidate();
-            host.log(Log.INFO, "Island single seed " + pkg + " side=" + side + " hole="
-                    + holeRect.toShortString() + " target=" + targetRect.toShortString(), null);
+            host.log(Log.INFO, "Island single seed " + pkg + " side=" + side + " overlap="
+                    + Math.round(resolvedOverlap) + " hole=" + holeRect.toShortString()
+                    + " target=" + targetRect.toShortString(), null);
         }
     }
 
-    void onNativeExpand(String pkg, float side, Rect holeRect, Rect targetRect) {
+    void onNativeExpand(String pkg, float side, int overlapMs, Rect holeRect, Rect targetRect) {
         if (pkg == null || pkg.isEmpty()) return;
         synchronized (stateLock) {
             long now = SystemClock.uptimeMillis();
             float effectiveSide = Float.isFinite(side) ? side
                     : (pendingSingle != null && pkg.equals(pendingSingle.pkg) ? pendingSingle.side : 0f);
+            float effectiveOverlap = overlapMs > 0 ? Math.max(60f, Math.min(600f, overlapMs))
+                    : (pendingSingle != null && pkg.equals(pendingSingle.pkg)
+                            ? pendingSingle.overlapMs : IslandSingleAppearMotion.DEFAULT_OVERLAP_MS);
             PillRect hole = holeRect != null && !holeRect.isEmpty() ? toPillRect(holeRect)
                     : (pendingSingle != null && pkg.equals(pendingSingle.pkg) ? pendingSingle.hole : null);
             PillRect target = targetRect != null && !targetRect.isEmpty() ? toPillRect(targetRect)
@@ -565,9 +572,11 @@ final class IslandTransitionMotionHook {
             if (ws != null && ws.seed != null && pkg.equals(ws.seed.pkg)) {
                 startMs = ws.seed.startMs;
                 scale = ws.seed.scale;
+                effectiveOverlap = ws.seed.overlapMs;
                 if (Float.isNaN(side)) effectiveSide = ws.seed.side;
             }
-            pendingSingle = new PendingSingleAppear(pkg, effectiveSide, hole, target, startMs, scale, now);
+            pendingSingle = new PendingSingleAppear(
+                    pkg, effectiveSide, effectiveOverlap, hole, target, startMs, scale, now);
         }
     }
 
@@ -608,6 +617,7 @@ final class IslandTransitionMotionHook {
         float scale = clamp(durationScalePref() * islandScale, .5f, 2f);
 
         float side = matchesSeed ? seed.side : pending.side;
+        float overlapMs = matchesSeed ? seed.overlapMs : pending.overlapMs;
         PillRect hole = matchesSeed ? seed.hole : pending.hole;
         long startMs;
         if (matchesSeed) {
@@ -617,7 +627,7 @@ final class IslandTransitionMotionHook {
             float elapsedScaled = (now - pending.startMs) / Math.max(0.1f, pending.scale);
             startMs = now - Math.round(elapsedScaled * scale);
         } else {
-            startMs = now - Math.round(240f * scale);
+            startMs = now - Math.round(overlapMs * scale);
         }
 
         if (ws != null && ws.single != null) ws.single.finish(true);
@@ -627,7 +637,7 @@ final class IslandTransitionMotionHook {
             windowStates.put(window, ws);
         }
         SingleAppearPlayback single = new SingleAppearPlayback(
-                sym, ws, window, view, big, hole, tx, ty, side, scale, startMs);
+                sym, ws, window, view, big, hole, tx, ty, side, overlapMs, scale, startMs);
         ws.single = single;
         single.applyInitialFrame(sym, now);
         window.getViewTreeObserver().addOnPreDrawListener(single);
@@ -803,20 +813,21 @@ final class IslandTransitionMotionHook {
         final View window;
         final String pkg;
         final PillRect target, hole;
-        final float side, scale;
+        final float side, overlapMs, scale;
         final long startMs;
         final boolean wasSkippingDraw;
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         final RectF rect = new RectF();
 
         SingleSeedOverlay(WindowState ws, View window, String pkg, PillRect target, PillRect hole,
-                float side, float scale, long startMs) {
+                float side, float overlapMs, float scale, long startMs) {
             this.ws = ws;
             this.window = window;
             this.pkg = pkg;
             this.target = target;
             this.hole = hole;
             this.side = side;
+            this.overlapMs = overlapMs;
             this.scale = scale;
             this.startMs = startMs;
             this.wasSkippingDraw = window.willNotDraw();
@@ -830,11 +841,12 @@ final class IslandTransitionMotionHook {
                 return;
             }
             float ms = (SystemClock.uptimeMillis() - startMs) / scale;
-            if (ms >= 680f) {
+            if (ms >= Math.max(680f, overlapMs + 400f)) {
                 finish(true);
                 return;
             }
-            IslandSingleAppearMotion frame = new IslandSingleAppearMotion(ms, target, hole, side);
+            IslandSingleAppearMotion frame = new IslandSingleAppearMotion(
+                    ms, target, hole, side, overlapMs);
             rect.set(frame.rect.left, frame.rect.top, frame.rect.right, frame.rect.bottom);
             canvas.drawRoundRect(rect, frame.rect.cornerRadius, frame.rect.cornerRadius, paint);
             if (!loggedFirstSeedDraw) {
@@ -868,12 +880,13 @@ final class IslandTransitionMotionHook {
         final PillRect hole;
         PillRect big;
         float targetX, targetY;
-        final float side, scale;
+        final float side, overlapMs, scale;
+        final int durationMs;
         final long startMs;
 
         SingleAppearPlayback(PluginSymbols sym, WindowState ws, View window, View main,
                 PillRect big, PillRect hole, float targetX, float targetY,
-                float side, float scale, long startMs) throws Exception {
+                float side, float overlapMs, float scale, long startMs) throws Exception {
             this.ws = ws;
             this.window = window;
             this.main = main;
@@ -882,6 +895,8 @@ final class IslandTransitionMotionHook {
             this.targetX = targetX;
             this.targetY = targetY;
             this.side = side;
+            this.overlapMs = overlapMs;
+            this.durationMs = IslandSingleAppearMotion.durationMsForOverlap(overlapMs);
             this.scale = scale;
             this.startMs = startMs;
             this.bigIslandView = sym.mGetBigIslandView != null
@@ -902,8 +917,9 @@ final class IslandTransitionMotionHook {
         void applyInitialFrame(PluginSymbols sym, long now) throws Exception {
             ensureViewsVisible();
             float ms = Math.max(0f, (now - startMs) / scale);
-            if (ms >= IslandSingleAppearMotion.DURATION_MS) return;
-            IslandSingleAppearMotion frame = new IslandSingleAppearMotion(ms, big, hole, side);
+            if (ms >= durationMs) return;
+            IslandSingleAppearMotion frame = new IslandSingleAppearMotion(
+                    ms, big, hole, side, overlapMs);
             sym.splitApi.applySingle(sym, main, frame.rect, targetX, targetY,
                     frame.contentAlpha, frame.contentBlur, frame.contentScale,
                     frame.areaLeftOffset, frame.areaRightOffset);
@@ -931,14 +947,14 @@ final class IslandTransitionMotionHook {
                     }
                     long now = SystemClock.uptimeMillis();
                     float ms = (now - startMs) / scale;
-                    if (ms >= IslandSingleAppearMotion.DURATION_MS
-                            || !"BigIsland".equals(stateName(sym, main))) {
+                    if (ms >= durationMs || !"BigIsland".equals(stateName(sym, main))) {
                         if (ws.seed != null) ws.seed.finish(false);
                         finish(true);
                         return true;
                     }
                     ensureViewsVisible();
-                    IslandSingleAppearMotion frame = new IslandSingleAppearMotion(ms, big, hole, side);
+                    IslandSingleAppearMotion frame = new IslandSingleAppearMotion(
+                            ms, big, hole, side, overlapMs);
                     sym.splitApi.applySingle(sym, main, frame.rect, targetX, targetY,
                             frame.contentAlpha, frame.contentBlur, frame.contentScale,
                             frame.areaLeftOffset, frame.areaRightOffset);
@@ -979,8 +995,8 @@ final class IslandTransitionMotionHook {
         @Override public void onViewAttachedToWindow(View view) {}
     }
 
-    private record PendingSingleAppear(String pkg, float side, PillRect hole, PillRect target,
-            long startMs, float scale, long timeMs) {}
+    private record PendingSingleAppear(String pkg, float side, float overlapMs, PillRect hole,
+            PillRect target, long startMs, float scale, long timeMs) {}
 
     private static final class Background {
         final View container, stroke;

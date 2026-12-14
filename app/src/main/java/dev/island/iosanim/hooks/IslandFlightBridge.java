@@ -202,7 +202,8 @@ final class IslandFlightBridge {
             String pkg = bundle.getString("packageName");
             if (pkg != null && !pkg.isEmpty()) {
                 SeedGeometry geom = geometryFor(pkg);
-                transitionHook.onNativeExpand(pkg, Float.NaN, geom != null ? new Rect(geom.hole) : null,
+                transitionHook.onNativeExpand(pkg, Float.NaN, 0,
+                        geom != null ? new Rect(geom.hole) : null,
                         geom != null ? new Rect(geom.target) : null);
             }
         }
@@ -346,6 +347,7 @@ final class IslandFlightBridge {
             if (rawPkg == null || rawPkg.length == 0 || rawPkg.length > 255) return Boolean.FALSE;
             float side = data.dataAvail() >= 4
                     ? Math.max(-1f, Math.min(1f, data.readInt() / 1000f)) : 0f;
+            int overlapMs = data.dataAvail() >= 4 ? data.readInt() : 0;
             String pkg = new String(rawPkg, StandardCharsets.US_ASCII);
             Context sysui = (Context) context.get(controller.invoke(proxy));
             if (sysui == null || !isSelectedHome(sysui, caller)) return Boolean.FALSE;
@@ -357,11 +359,11 @@ final class IslandFlightBridge {
                 if (mode == DeferredExpandCoordinator.MODE_SEED_EMERGE) {
                     mainHandler.post(() -> {
                         if (coordinator.isActiveFlight(pkg)) {
-                            transitionHook.onSeedEmerge(pkg, side, hole, target);
+                            transitionHook.onSeedEmerge(pkg, side, overlapMs, hole, target);
                         }
                     });
                 } else if (mode == DeferredExpandCoordinator.MODE_EXPAND_NATIVE) {
-                    mainHandler.post(() -> transitionHook.onNativeExpand(pkg, side, hole, target));
+                    mainHandler.post(() -> transitionHook.onNativeExpand(pkg, side, overlapMs, hole, target));
                 }
             }
             return accepted;
