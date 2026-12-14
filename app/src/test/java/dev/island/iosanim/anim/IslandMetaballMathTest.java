@@ -34,11 +34,12 @@ public final class IslandMetaballMathTest {
     public void splitGrowsFromInsideAndOnlyDetachesOnceBeforeMainReveal() {
         var main = new IslandMetaballMath.PillRect(363, 29, 804, 135, 53, 1);
         var small = new IslandMetaballMath.PillRect(816, 29, 922, 135, 53, 1);
+        var splitBridge = new IslandMetaballMath.SplitBridge();
         boolean fused = false;
         int detached = 0;
         for (int ms = 0; ms <= IslandSplitMotion.DURATION_MS; ms++) {
             var frame = new IslandSplitMotion(ms, main, main, small);
-            var bridge = IslandMetaballMath.compute(frame.main, frame.small, DENSITY, 0);
+            var bridge = splitBridge.sample(frame.main, frame.small, DENSITY);
             if (ms <= 68) {
                 assertEquals(0f, frame.small.alpha, 0f);
                 assertTrue(frame.small.right < frame.main.right);
@@ -52,7 +53,31 @@ public final class IslandMetaballMathTest {
             if (detached == 0) assertEquals(0, frame.mainReveal, 0f);
             fused = bridge.active;
         }
-        assertTrue(detached >= 190 && detached <= 220);
+        assertTrue(detached >= 180 && detached <= 220);
+    }
+
+    @Test
+    public void strongRecoilDoesNotReconnectAfterPinchOff() {
+        // Compact bounds from a HyperOS 4 device with a wide main island.
+        var main = new IslandMetaballMath.PillRect(339, 31, 1040, 156, 62.5f, 1);
+        var small = new IslandMetaballMath.PillRect(1055, 31, 1180, 156, 62.5f, 1);
+        float density = 3.6625f;
+        var attached = new IslandSplitMotion(150, main, main, small, 1f);
+        var pinched = new IslandSplitMotion(188, main, main, small, 1f);
+        var rebound = new IslandSplitMotion(385, main, main, small, 1f);
+
+        // The raw shader still accepts both frames. Only the rebound can form a neck.
+        assertTrue(IslandMetaballMath.compute(pinched.main, pinched.small, density, 0).active);
+        assertTrue(new IslandMetaballMath.SplitBridge().sample(rebound.main, rebound.small, density).active);
+
+        var bridge = new IslandMetaballMath.SplitBridge();
+        assertTrue(bridge.sample(attached.main, attached.small, density).active);
+        assertFalse(bridge.sample(pinched.main, pinched.small, density).active);
+        assertFalse(bridge.sample(rebound.main, rebound.small, density).active);
+
+        var lateBridge = new IslandMetaballMath.SplitBridge();
+        assertFalse(lateBridge.sample(pinched.main, pinched.small, density).active);
+        assertFalse(lateBridge.sample(rebound.main, rebound.small, density).active);
     }
 
     @Test

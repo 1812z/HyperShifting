@@ -707,6 +707,7 @@ final class IslandTransitionMotionHook {
         final long startMs;
 
         final Background mainBg, smallBg;
+        final IslandMetaballMath.SplitBridge bridge = new IslandMetaballMath.SplitBridge();
         IslandMetaballMath.FusionState fusion = IslandMetaballMath.FusionState.INACTIVE;
         boolean loggedFusionGeometry;
         boolean drewFrame;
@@ -778,8 +779,8 @@ final class IslandTransitionMotionHook {
                         sym.splitApi.apply(sym, small, frame.small, tx, ty, 0, 0,
                                 frame.smallReveal, 1 - frame.smallReveal, Float.NaN);
                     }
-                    fusion = IslandMetaballMath.compute(frame.main, frame.small,
-                            window.getResources().getDisplayMetrics().density, 0);
+                    fusion = bridge.sample(frame.main, frame.small,
+                            window.getResources().getDisplayMetrics().density);
                     if (fusion.active && !loggedFusionGeometry) {
                         loggedFusionGeometry = true;
                         host.log(Log.INFO, "Island split fusion geometry active k="
