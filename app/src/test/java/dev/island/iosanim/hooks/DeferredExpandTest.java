@@ -1,0 +1,171 @@
+package dev.island.iosanim.hooks;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public class DeferredExpandTest {
+
+    private static final String PKG = "com.android.deskclock";
+
+    private static final class Harness implements DeferredExpandCoordinator.Scheduler,
+            DeferredExpandCoordinator.Dispatcher {
+        record Call(Object controller, String event, Object bundle) {}
+        record Delayed(Runnable action, long delayMs, boolean cancelled) {}
+
+        final List<Call> dispatches = new ArrayList<>();
+        final List<Runnable> posted = new ArrayList<>();
+        final List<Delayed> delayed = new ArrayList<>();
+        final DeferredExpandCoordinator coordinator = new DeferredExpandCoordinator(this, this);
+
+        @Override
+        public void post(Runnable action) {
+            posted.add(action);
+        }
+
+        @Override
+        public Runnable postDelayed(Runnable action, long delayMs) {
+            delayed.add(new Delayed(action, delayMs, false));
+            return action;
+        }
+
+        @Override
+        public void cancel(Runnable task) {
+            for (int i = 0; i < delayed.size(); i++) {
+                if (delayed.get(i).action == task) {
+                    Delayed d = delayed.get(i);
+                    delayed.set(i, new Delayed(d.action, d.delayMs, true));
+                }
+            }
+        }
+
+        @Override
+        public void dispatch(Object controller, String event, Object bundle) {
+            dispatches.add(new Call(controller, event, bundle));
+        }
+
+        void drainPosted() {
+            while (!posted.isEmpty()) {
+                posted.remove(0).run();
+            }
+        }
+
+        void fireDelayed() {
+            for (Delayed d : new ArrayList<>(delayed)) {
+                if (!d.cancelled) d.action.run();
+            }
+        }
+    }
+
+    @Test
+    public void normalOrderTriggersNativeExpandOnceAndCancelsFallback() {
+        Harness h = new Harness();
+        Object ctrl = new Object();
+        Object bundle = new Object();
+
+        var entry = h.coordinator.arm(PKG, 1.0f, false, ctrl);
+        h.coordinator.onConfigResult(entry, true);
+        assertTrue(h.coordinator.captureStart(PKG, ctrl, bundle));
+        assertTrue(h.dispatches.isEmpty());
+        assertEquals(1, h.delayed.size());
+        assertEquals(380L, h.delayed.get(0).delayMs);
+
+        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_EXPAND_NATIVE));
+        assertTrue(h.delayed.get(0).cancelled);
+        h.drainPosted();
+        assertEquals(List.of(new Harness.Call(ctrl, "close_app_no_anim", bundle)), h.dispatches);
+
+        h.coordinator.onCloseEnd(PKG);
+        assertEquals(1, h.dispatches.size());
+    }
+
+    @Test
+    public void fastMainThreadCaptureBeforeConfirmAndAbortReplaysStart() {
+        Harness h = new Harness();
+        Object ctrl = new Object();
+        Object bundle = new Object();
+
+        var entry = h.coordinator.arm(PKG, 1.5f, false, ctrl);
+        assertTrue(h.coordinator.captureStart(PKG, ctrl, bundle));
+        assertEquals(570L, h.delayed.get(0).delayMs);
+
+        h.coordinator.onConfigResult(entry, false);
+        assertTrue(h.delayed.get(0).cancelled);
+        h.drainPosted();
+        assertEquals(List.of(new Harness.Call(ctrl, "close_app_start", bundle)), h.dispatches);
+    }
+
+    @Test
+    public void homeFallbackSignalReplaysStockCloseAppStart() {
+        Harness h = new Harness();
+        Object ctrl = new Object();
+        Object bundle = new Object();
+
+        var entry = h.coordinator.arm(PKG, 1.0f, false, ctrl);
+        h.coordinator.onConfigResult(entry, true);
+        assertTrue(h.coordinator.captureStart(PKG, ctrl, bundle));
+        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_FALLBACK_START));
+        h.drainPosted();
+        assertEquals(List.of(new Harness.Call(ctrl, "close_app_start", bundle)), h.dispatches);
+    }
+
+    @Test
+    public void signalArrivingBeforeCaptureFiresImmediatelyOnCapture() {
+        Harness h = new Harness();
+        Object ctrl = new Object();
+        Object bundle = new Object();
+
+        var entry = h.coordinator.arm(PKG, 1.0f, false, ctrl);
+        h.coordinator.onConfigResult(entry, true);
+        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_EXPAND_NATIVE));
+        assertTrue(h.dispatches.isEmpty());
+
+        assertTrue(h.coordinator.captureStart(PKG, ctrl, bundle));
+        assertEquals(List.of(new Harness.Call(ctrl, "close_app_no_anim", bundle)), h.dispatches);
+    }
+
+    @Test
+    public void earlyCloseEndDispatchesExpandAndFallbackFiresAfterTimeout() {
+        Harness h = new Harness();
+        Object ctrl = new Object();
+        Object bundle = new Object();
+
+        var entry = h.coordinator.arm(PKG, 1.0f, false, ctrl);
+        h.coordinator.onConfigResult(entry, true);
+        assertTrue(h.coordinator.captureStart(PKG, ctrl, bundle));
+        h.coordinator.onCloseEnd(PKG);
+        assertTrue(h.delayed.get(0).cancelled);
+        assertEquals(List.of(new Harness.Call(ctrl, "close_app_no_anim", bundle)), h.dispatches);
+
+        // Separate flight reaching timeout without signal still fires expand cleanly.
+        h.dispatches.clear();
+        h.delayed.clear();
+        entry = h.coordinator.arm(PKG, 1.0f, false, ctrl);
+        h.coordinator.onConfigResult(entry, true);
+        assertTrue(h.coordinator.captureStart(PKG, ctrl, bundle));
+        h.fireDelayed();
+        assertEquals(List.of(new Harness.Call(ctrl, "close_app_no_anim", bundle)), h.dispatches);
+    }
+
+    @Test
+    public void interruptCancelsPendingDeferredExpandCleanly() {
+        Harness h = new Harness();
+        Object ctrl = new Object();
+        Object bundle = new Object();
+
+        var entry = h.coordinator.arm(PKG, 1.0f, false, ctrl);
+        h.coordinator.onConfigResult(entry, true);
+        assertTrue(h.coordinator.captureStart(PKG, ctrl, bundle));
+        h.coordinator.onInterrupt(PKG);
+        assertTrue(h.delayed.get(0).cancelled);
+        assertFalse(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_EXPAND_NATIVE));
+        h.drainPosted();
+        h.fireDelayed();
+        assertTrue(h.dispatches.isEmpty());
+    }
+}

@@ -1,0 +1,4 @@
+ISLAND_FLIGHT_1 {
+    global: native_init;
+    local: *;
+};

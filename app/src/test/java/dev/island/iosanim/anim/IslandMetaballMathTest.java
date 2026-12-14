@@ -1,0 +1,194 @@
+package dev.island.iosanim.anim;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+public final class IslandMetaballMathTest {
+
+    private static final float DENSITY = 3.25f;
+
+    @Test
+    public void overlappingPillsActivateWithMaxBlendRadius() {
+        float h = 38f * DENSITY;
+        IslandMetaballMath.PillRect main = new IslandMetaballMath.PillRect(
+                440f, 30f, 700f, 30f + h, h * 0.5f, 1.0f);
+        IslandMetaballMath.PillRect sub = new IslandMetaballMath.PillRect(
+                670f, 30f, 790f, 30f + h, h * 0.5f, 1.0f);
+
+        IslandMetaballMath.FusionState state = IslandMetaballMath.compute(main, sub, DENSITY, 0L);
+
+        assertTrue(state.active);
+        float expectedK = Math.min(IslandMetaballMath.MAX_K_DP * DENSITY, h * 0.72f);
+        assertEquals(expectedK, state.k, 0.01f);
+        float pad = (float) Math.ceil(expectedK * 0.5f + 4f);
+        assertEquals(440f - pad, state.drawLeft, 0.01f);
+        assertEquals(30f - pad, state.drawTop, 0.01f);
+        assertEquals(790f + pad, state.drawRight, 0.01f);
+        assertEquals(30f + h + pad, state.drawBottom, 0.01f);
+    }
+
+    @Test
+    public void splitGrowsFromInsideAndOnlyDetachesOnceBeforeMainReveal() {
+        var main = new IslandMetaballMath.PillRect(363, 29, 804, 135, 53, 1);
+        var small = new IslandMetaballMath.PillRect(816, 29, 922, 135, 53, 1);
+        boolean fused = false;
+        int detached = 0;
+        for (int ms = 0; ms <= IslandSplitMotion.DURATION_MS; ms++) {
+            var frame = new IslandSplitMotion(ms, main, main, small);
+            var bridge = IslandMetaballMath.compute(frame.main, frame.small, DENSITY, 0);
+            if (ms <= 68) {
+                assertEquals(0f, frame.small.alpha, 0f);
+                assertTrue(frame.small.right < frame.main.right);
+            } else if (ms <= 150) {
+                assertTrue(frame.small.height() < main.height());
+                assertTrue(bridge.active);
+                assertTrue(bridge.k <= 10f * DENSITY);
+            }
+            if (bridge.active) assertEquals(0, detached);
+            if (fused && !bridge.active) detached = ms;
+            if (detached == 0) assertEquals(0, frame.mainReveal, 0f);
+            fused = bridge.active;
+        }
+        assertTrue(detached >= 190 && detached <= 220);
+    }
+
+    @Test
+    public void bubbleOvershootsFirstAndBothReturnToNativeBounds() {
+        var main = new IslandMetaballMath.PillRect(363, 29, 804, 135, 53, 1);
+        var small = new IslandMetaballMath.PillRect(816, 29, 922, 135, 53, 1);
+        var peak = new IslandSplitMotion(268, main, main, small);
+        var rebound = new IslandSplitMotion(330, main, main, small);
+        assertTrue(peak.small.centerX() > rebound.small.centerX());
+        assertTrue(peak.small.height() > small.height());
+        assertTrue(rebound.main.left < main.left);
+        assertTrue(peak.smallReveal > peak.mainReveal);
+        var end = new IslandSplitMotion(IslandSplitMotion.DURATION_MS, main, main, small);
+        assertEquals(main.left, end.main.left, .01f);
+        assertEquals(main.right, end.main.right, .01f);
+        assertEquals(small.left, end.small.left, .01f);
+        assertEquals(small.right, end.small.right, .01f);
+        assertEquals(1, end.mainReveal, 0f);
+        assertEquals(1, end.smallReveal, 0f);
+    }
+
+    @Test
+    public void smallPositiveGapDecaysMonotonicallyToPinchOff() {
+        float h = 106f;
+        IslandMetaballMath.PillRect main = new IslandMetaballMath.PillRect(
+                420f, 30f, 680f, 30f + h, h * 0.5f, 1.0f);
+        IslandMetaballMath.PillRect subNear = new IslandMetaballMath.PillRect(
+                680f + 1.0f * DENSITY, 30f, 800f, 30f + h, h * 0.5f, 1.0f);
+        IslandMetaballMath.PillRect subMid = new IslandMetaballMath.PillRect(
+                680f + 2.5f * DENSITY, 30f, 800f, 30f + h, h * 0.5f, 1.0f);
+        IslandMetaballMath.PillRect sub8Px = new IslandMetaballMath.PillRect(
+                680f + 8.0f, 30f, 800f, 30f + h, h * 0.5f, 1.0f);
+
+        IslandMetaballMath.FusionState nearState = IslandMetaballMath.compute(
+                main, subNear, DENSITY, 0L);
+        IslandMetaballMath.FusionState midState = IslandMetaballMath.compute(
+                main, subMid, DENSITY, 0L);
+        IslandMetaballMath.FusionState gap8State = IslandMetaballMath.compute(
+                main, sub8Px, DENSITY, 0L);
+
+        float kMax = Math.min(IslandMetaballMath.MAX_K_DP * DENSITY, h * 0.72f);
+        assertTrue(nearState.active);
+        assertTrue(midState.active);
+        assertTrue(gap8State.active);
+        assertTrue(nearState.k > 0f && nearState.k < kMax);
+        assertTrue(midState.k > 0f && midState.k < nearState.k);
+        assertTrue(gap8State.k > 16.0f);
+    }
+
+    @Test
+    public void restingGapDisablesFusion() {
+        float h = 106f;
+        IslandMetaballMath.PillRect main = new IslandMetaballMath.PillRect(
+                420f, 30f, 804f, 30f + h, h * 0.5f, 1.0f);
+        IslandMetaballMath.PillRect sub = new IslandMetaballMath.PillRect(
+                816f, 30f, 922f, 30f + h, h * 0.5f, 1.0f);
+
+        IslandMetaballMath.FusionState state = IslandMetaballMath.compute(main, sub, DENSITY, 0L);
+        assertFalse(state.active);
+        assertEquals(0f, state.k, 0.001f);
+    }
+
+    @Test
+    public void idleTimeoutDisablesModerateGapWhileOverlapRemainsActive() {
+        float h = 38f * DENSITY;
+        IslandMetaballMath.PillRect main = new IslandMetaballMath.PillRect(
+                420f, 30f, 680f, 30f + h, h * 0.5f, 1.0f);
+        IslandMetaballMath.PillRect moderateGapSub = new IslandMetaballMath.PillRect(
+                680f + 2.0f * DENSITY, 30f, 800f, 30f + h, h * 0.5f, 1.0f);
+        IslandMetaballMath.PillRect overlappingSub = new IslandMetaballMath.PillRect(
+                680f - 4.0f * DENSITY, 30f, 800f, 30f + h, h * 0.5f, 1.0f);
+
+        assertFalse(IslandMetaballMath.compute(main, moderateGapSub, DENSITY, 300L).active);
+        assertTrue(IslandMetaballMath.compute(main, overlappingSub, DENSITY, 500L).active);
+    }
+
+    @Test
+    public void expandedCardHeightDisablesFusion() {
+        float compactH = 38f * DENSITY;
+        float expandedH = 90f * DENSITY;
+        IslandMetaballMath.PillRect main = new IslandMetaballMath.PillRect(
+                420f, 30f, 680f, 30f + compactH, compactH * 0.5f, 1.0f);
+        IslandMetaballMath.PillRect expanded = new IslandMetaballMath.PillRect(
+                670f, 30f, 900f, 30f + expandedH, 40f, 1.0f);
+
+        assertFalse(IslandMetaballMath.compute(main, expanded, DENSITY, 0L).active);
+    }
+
+    @Test
+    public void verticalMisalignmentDisablesFusion() {
+        float h = 38f * DENSITY;
+        IslandMetaballMath.PillRect main = new IslandMetaballMath.PillRect(
+                420f, 30f, 680f, 30f + h, h * 0.5f, 1.0f);
+        IslandMetaballMath.PillRect lower = new IslandMetaballMath.PillRect(
+                670f, 30f + h * 0.9f, 800f, 30f + h * 1.9f, h * 0.5f, 1.0f);
+
+        assertFalse(IslandMetaballMath.compute(main, lower, DENSITY, 0L).active);
+    }
+
+    @Test
+    public void invisibleEmptyOrNanRectsDisableFusion() {
+        float h = 38f * DENSITY;
+        IslandMetaballMath.PillRect valid = new IslandMetaballMath.PillRect(
+                420f, 30f, 680f, 30f + h, h * 0.5f, 1.0f);
+        IslandMetaballMath.PillRect invisible = new IslandMetaballMath.PillRect(
+                670f, 30f, 790f, 30f + h, h * 0.5f, 0.01f);
+        IslandMetaballMath.PillRect empty = new IslandMetaballMath.PillRect(
+                670f, 30f, 672f, 30f + h, 1f, 1.0f);
+        IslandMetaballMath.PillRect nanRect = new IslandMetaballMath.PillRect(
+                Float.NaN, 30f, 790f, 30f + h, h * 0.5f, 1.0f);
+
+        assertFalse(IslandMetaballMath.compute(valid, invisible, DENSITY, 0L).active);
+        assertFalse(IslandMetaballMath.compute(valid, empty, DENSITY, 0L).active);
+        assertFalse(IslandMetaballMath.compute(valid, nanRect, DENSITY, 0L).active);
+    }
+
+    @Test
+    public void inputOrderIsSymmetric() {
+        float h = 38f * DENSITY;
+        IslandMetaballMath.PillRect left = new IslandMetaballMath.PillRect(
+                420f, 30f, 680f, 30f + h, h * 0.5f, 0.9f);
+        IslandMetaballMath.PillRect right = new IslandMetaballMath.PillRect(
+                680f + 2.0f * DENSITY, 30f, 800f, 30f + h, h * 0.5f, 0.8f);
+
+        IslandMetaballMath.FusionState forward = IslandMetaballMath.compute(
+                left, right, DENSITY, 50L);
+        IslandMetaballMath.FusionState swapped = IslandMetaballMath.compute(
+                right, left, DENSITY, 50L);
+
+        assertTrue(forward.active && swapped.active);
+        assertEquals(forward.k, swapped.k, 0.001f);
+        assertEquals(forward.drawLeft, swapped.drawLeft, 0.001f);
+        assertEquals(forward.drawTop, swapped.drawTop, 0.001f);
+        assertEquals(forward.drawRight, swapped.drawRight, 0.001f);
+        assertEquals(forward.drawBottom, swapped.drawBottom, 0.001f);
+        assertEquals(forward.cx1, swapped.cx1, 0.001f);
+        assertEquals(forward.cx2, swapped.cx2, 0.001f);
+    }
+}

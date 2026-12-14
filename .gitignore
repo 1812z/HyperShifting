@@ -1,0 +1,8 @@
+# Build outputs and local signing material
+build/
+.gradle/
+.cxx/
+local.properties
+keystore.properties
+keystore/
+app/build/

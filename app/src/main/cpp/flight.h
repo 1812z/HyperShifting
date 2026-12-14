@@ -1,0 +1,56 @@
+#pragma once
+
+#include <cstdint>
+
+struct AIBinder;
+struct AParcel;
+
+namespace island {
+
+struct LauncherElement;
+
+struct FlightGate {
+    uint64_t generation{};
+    int32_t elementLayerId{-1};
+    int32_t appLayerId{-1};
+    float screenWidth{}, screenHeight{};
+    bool nativeAlpha{};
+};
+
+// Screen pixels before rotation about the center. cropAnchorY is the fraction
+// of the hidden source height cropped away at the top of the buffer.
+struct WindowFrame {
+    float left{}, top{}, width{}, height{}, radius{}, alpha{}, rotationDeg{};
+    float cropAnchorY{};
+    // The island opens by exposing a centered slice of a wider content layer.
+    float contentWidth{};
+    // Ratio of the vertical and horizontal matrix scales, before cropping.
+    float stretchY{1.f};
+};
+
+struct FlightFrame {
+    WindowFrame app, element;
+    int blurRadius{};
+    int displayBlurRadius{};
+    // The initial app sample marks the handoff transaction for both surfaces.
+    bool preserveAppTransform{};
+    // Signals SystemUI to run its native cutout-to-island expansion animation.
+    bool triggerExpand{};
+};
+
+bool inLauncherProcess();
+int64_t monotonicNanos();
+bool startIslandFlight(const AParcel* reply, const LauncherElement& element,
+                       AIBinder* proxy = nullptr, const char* packageName = nullptr,
+                       uint32_t packageLen = 0);
+void sendIslandExpandSignal(AIBinder* proxy, const char* packageName, uint32_t packageLen,
+                            int32_t mode);
+void endIslandFlight();
+void onLayerRemoved(uint64_t generation, int32_t layerId);
+bool activeFlight(FlightGate* gate);
+bool bindElement(uint64_t generation, int32_t id);
+bool sampleFlight(uint64_t generation, uintptr_t windowId, float sourceWidth, float sourceHeight,
+                  const WindowFrame& original, FlightFrame* output);
+bool previewFlight(uint64_t generation, FlightFrame* output);
+
+}  // namespace island

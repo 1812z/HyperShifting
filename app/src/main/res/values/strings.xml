@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">iOS Island Anim</string>
+    <string name="module_description">Re-parameterizes the HyperOS Dynamic Island entry animation to follow iOS.</string>
+</resources>

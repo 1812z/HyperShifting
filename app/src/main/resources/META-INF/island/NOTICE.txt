@@ -1,0 +1,7 @@
+The native hook backend and native API definitions are adapted from
+MiuiBackGestureHook (revision 840946f), licensed under Apache-2.0.
+Its page protection design credits Dr-TSNG/MiCTS.
+https://github.com/Dr-TSNG/MiCTS
+
+LSPlt 2.1 (16 KiB build) is distributed under Apache-2.0.
+https://github.com/LSPosed/LSPlt
