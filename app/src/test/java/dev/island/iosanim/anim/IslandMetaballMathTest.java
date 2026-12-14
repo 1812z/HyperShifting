@@ -191,4 +191,41 @@ public final class IslandMetaballMathTest {
         assertEquals(forward.cx1, swapped.cx1, 0.001f);
         assertEquals(forward.cx2, swapped.cx2, 0.001f);
     }
+
+    @Test
+    public void directionalSideAppliesElasticRecoilAndOvershootWithoutCollision() {
+        var main = new IslandMetaballMath.PillRect(363, 29, 804, 135, 53, 1);
+        var small = new IslandMetaballMath.PillRect(816, 29, 922, 135, 53, 1);
+
+        var startRight = new IslandSplitMotion(0, main, main, small, 1f);
+        assertEquals(0f, startRight.impactDx, 1e-4f);
+        assertEquals(0f, startRight.impactDy, 1e-4f);
+        assertEquals(main.left, startRight.main.left, 0.01f);
+
+        var strikeRight = new IslandSplitMotion(120, main, main, small, 1f);
+        var strikeLeft = new IslandSplitMotion(120, main, main, small, -1f);
+        assertTrue(strikeRight.impactDx < -45f);
+        assertTrue(strikeRight.impactDy > 0f);
+        assertEquals(-strikeRight.impactDx, strikeLeft.impactDx, 0.05f);
+        assertTrue(strikeRight.main.right < main.right - 45f);
+        assertTrue(strikeLeft.main.right > main.right + 45f);
+        for (int ms = 210; ms <= IslandSplitMotion.DURATION_MS; ms += 10) {
+            var rFrame = new IslandSplitMotion(ms, main, main, small, 1f);
+            var lFrame = new IslandSplitMotion(ms, main, main, small, -1f);
+            assertTrue(rFrame.small.left >= rFrame.main.right);
+            assertTrue(lFrame.small.left >= lFrame.main.right);
+        }
+
+        var overshootRight = new IslandSplitMotion(360, main, main, small, 1f);
+        var overshootLeft = new IslandSplitMotion(360, main, main, small, -1f);
+        assertTrue(overshootRight.impactDx > 8f);
+        assertTrue(overshootLeft.impactDx < -8f);
+
+        var end = new IslandSplitMotion(IslandSplitMotion.DURATION_MS, main, main, small, 1f);
+        assertEquals(main.left, end.main.left, 0.01f);
+        assertEquals(main.right, end.main.right, 0.01f);
+        assertEquals(small.left, end.small.left, 0.01f);
+        assertEquals(small.right, end.small.right, 0.01f);
+        assertEquals(0f, end.impactDx, 1e-4f);
+    }
 }

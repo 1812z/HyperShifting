@@ -17,29 +17,52 @@ public final class IslandSplitMotion {
     private static final Curve SIZE = Curve.of(.46f, .52f, .63f, .72f, .80f, .89f,
             .97f, 1.035f, 1.07f, 1.08f, 1.065f, 1.04f, 1.02f, 1.005f, 1, 1);
 
+    // Directional impact recoil & vertical Q-thud curves matching IslandSingleAppearMotion.
+    private static final Curve RECOIL = Curve.of(
+            0.000f, -0.340f, -0.780f, -1.000f, -0.880f, -0.560f,
+            -0.200f, 0.080f, 0.175f, 0.145f, 0.075f, 0.025f, 0.000f);
+    private static final Curve IMPACT_DY = Curve.of(
+            0.000f, 0.420f, 0.900f, 1.000f, 0.760f, 0.380f,
+            0.040f, -0.160f, -0.180f, -0.100f, -0.030f, 0.000f, 0.000f);
+
     public final PillRect main, small;
     public final float mainReveal, smallReveal, outgoingAlpha;
+    public final float impactDx, impactDy;
 
     public IslandSplitMotion(float ms, PillRect start, PillRect big, PillRect end) {
+        this(ms, start, big, end, 0f);
+    }
+
+    public IslandSplitMotion(float ms, PillRect start, PillRect big, PillRect end, float side) {
         float h = big.height();
         float settle = smooth(ms, 0, 148);
         float tuck = Math.min(.90f * h, big.width() * .22f);
-        float left = mix(start.left, big.left, settle) + tuck * LEFT.at(ms / 540f);
-        float right = mix(start.right, big.right, settle);
-        // Avoid double-swelling when SplitPlayback inherits an already-swelled pre-impact pill.
-        float extraStartH = Math.max(0f, start.height() - h);
-        float swellScale = Math.max(0f, 1f - extraStartH / Math.max(1f, .20f * h));
-        float curveH = HEIGHT.at(ms / 360f);
-        float height = mix(start.height(), h, settle) + (curveH > 0f ? swellScale : 1f) * .18f * h * curveH;
-        float y = mix(start.centerY(), big.centerY(), settle);
+        float clampedSide = Float.isFinite(side) ? Math.max(-1f, Math.min(1f, side)) : 0f;
+        float shapedSide = clampedSide == 0f ? 0f
+                : Math.copySign((float) Math.pow(Math.abs(clampedSide), 0.65f), clampedSide);
+        float mag = Math.abs(shapedSide);
+        float u = ms / 540f;
+        impactDx = shapedSide * 0.135f * big.width() * RECOIL.at(u);
+        impactDy = mag * 0.040f * h * IMPACT_DY.at(u);
+
+        float left = mix(start.left, big.left, settle) + tuck * LEFT.at(u) + impactDx;
+        float right = mix(start.right, big.right, settle) + impactDx;
+        float height = mix(start.height(), h, settle) + (0.18f + 0.02f * mag) * h * HEIGHT.at(ms / 360f);
+        float y = mix(start.centerY(), big.centerY(), settle) + impactDy;
         main = new PillRect(left, y - height / 2, right, y + height / 2, height / 2, 1);
 
         float bud = ms - 68f;
         float travel = TRAVEL.at(bud / 340f);
         float size = SIZE.at(bud / 300f);
-        float x = mix(right - .34f * end.width(), end.centerX(), travel);
-        float cy = mix(y, end.centerY(), Math.min(1, travel));
+        float followDecay = 1f - 0.55f * smooth(ms, 140f, 380f);
+        float smallDx = impactDx * followDecay;
+        float smallDy = impactDy * followDecay;
+        float x = mix(right - .34f * end.width(), end.centerX() + smallDx, travel);
         float halfW = end.width() * size / 2;
+        if (bud > 140f && x - halfW < right + 4f) {
+            x = right + 4f + halfW;
+        }
+        float cy = mix(y, end.centerY() + smallDy, Math.min(1, travel));
         float halfH = end.height() * size / 2;
         small = new PillRect(x - halfW, cy - halfH, x + halfW, cy + halfH,
                 Math.min(halfW, halfH), bud <= 0 ? 0 : 1);
