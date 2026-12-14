@@ -11,11 +11,12 @@ final class DeferredExpandCoordinator {
     static final int MODE_FALLBACK_START = 1;
     static final int MODE_SEED_EMERGE = 2;
     static final long FALLBACK_BASE_MS = 380L;
+    private static final long HANDOFF_GRACE_MS = 32L;
 
     interface Scheduler {
         void post(Runnable action);
 
-        Runnable postDelayed(Runnable action, long delayMs);
+        void postDelayed(Runnable action, long delayMs);
 
         void cancel(Runnable task);
     }
@@ -33,11 +34,13 @@ final class DeferredExpandCoordinator {
         boolean confirmed;
         boolean startCaptured;
         boolean expandRequested;
+        boolean seedReceived;
         boolean finished;
         Object pluginController;
         Object startBundle;
         ExpandTiming timing;
         Runnable fallbackTask;
+        int fallbackRevision;
 
         Entry(String pkg, float durationScale, boolean log, Object pluginController) {
             this.pkg = pkg;
@@ -134,36 +137,27 @@ final class DeferredExpandCoordinator {
         if (pkg == null || pkg.isEmpty()) return false;
         Entry entry;
         boolean fireImmediately = false;
-        long delayMs = 0L;
+        Runnable cancelTask = null;
         synchronized (lock) {
             if (current == null || current.finished || !pkg.equals(current.pkg)) return false;
             entry = current;
             entry.pluginController = controller != null ? controller : entry.pluginController;
             entry.startBundle = bundleCopy;
             entry.startCaptured = true;
-            if (entry.expandRequested) {
+            if (entry.expandRequested && entry.confirmed) {
                 entry.finished = true;
                 current = null;
                 fireImmediately = true;
-            } else {
-                delayMs = fallbackDelayMs(entry.durationScale);
+                cancelTask = entry.fallbackTask;
+            } else if (entry.fallbackTask == null && !entry.expandRequested) {
+                scheduleFallbackLocked(entry, fallbackDelayMs(entry.durationScale));
             }
         }
+        if (cancelTask != null) scheduler.cancel(cancelTask);
         if (fireImmediately) {
             dispatch(entry, "close_app_no_anim");
             return true;
         }
-        Runnable task = () -> onFallbackTimeout(entry);
-        Runnable scheduled = scheduler.postDelayed(task, delayMs);
-        boolean cancelNow = false;
-        synchronized (lock) {
-            if (entry.finished || current != entry) {
-                cancelNow = true;
-            } else {
-                entry.fallbackTask = scheduled;
-            }
-        }
-        if (cancelNow && scheduled != null) scheduler.cancel(scheduled);
         return true;
     }
 
@@ -182,11 +176,20 @@ final class DeferredExpandCoordinator {
         synchronized (lock) {
             if (current == null || current.finished || !pkg.equals(current.pkg)) return false;
             if (mode == MODE_SEED_EMERGE) {
+                if (current.confirmed && !current.seedReceived && !current.expandRequested
+                        && timing != null && timing.overlapMs > 0) {
+                    current.seedReceived = true;
+                    current.timing = timing;
+                    // Home measures the remaining flight at the seed frame. Keep this deadline
+                    // even if the stock close-start callback has yet to be delivered.
+                    long remainingMs = Math.min(600, timing.overlapMs);
+                    scheduleFallbackLocked(current, remainingMs + HANDOFF_GRACE_MS);
+                }
                 return current.confirmed;
             }
             if (mode == MODE_EXPAND_NATIVE) {
                 current.timing = timing;
-                if (!current.startCaptured) {
+                if (!current.confirmed || !current.startCaptured) {
                     current.expandRequested = true;
                     return true;
                 }
@@ -243,15 +246,26 @@ final class DeferredExpandCoordinator {
         if (cancelTask != null) scheduler.cancel(cancelTask);
     }
 
-    private void onFallbackTimeout(Entry token) {
+    private void scheduleFallbackLocked(Entry entry, long delayMs) {
+        if (entry.fallbackTask != null) scheduler.cancel(entry.fallbackTask);
+        int revision = ++entry.fallbackRevision;
+        Runnable task = () -> onFallbackTimeout(entry, revision);
+        entry.fallbackTask = task;
+        scheduler.postDelayed(task, delayMs);
+    }
+
+    private void onFallbackTimeout(Entry token, int revision) {
         synchronized (lock) {
-            if (current != token || token.finished) return;
+            if (current != token || token.finished || revision != token.fallbackRevision) return;
+            token.fallbackTask = null;
+            if (!token.confirmed || !token.startCaptured) {
+                token.expandRequested = true;
+                return;
+            }
             token.finished = true;
             current = null;
         }
-        if (token.startCaptured) {
-            dispatch(token, "close_app_no_anim");
-        }
+        dispatch(token, "close_app_no_anim");
     }
 
     private void dispatch(Entry entry, String event) {

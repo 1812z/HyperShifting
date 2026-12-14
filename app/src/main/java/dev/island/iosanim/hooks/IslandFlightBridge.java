@@ -89,9 +89,8 @@ final class IslandFlightBridge {
             }
 
             @Override
-            public Runnable postDelayed(Runnable action, long delayMs) {
+            public void postDelayed(Runnable action, long delayMs) {
                 mainHandler.postDelayed(action, delayMs);
-                return action;
             }
 
             @Override
@@ -354,8 +353,7 @@ final class IslandFlightBridge {
             Context sysui = (Context) context.get(controller.invoke(proxy));
             if (sysui == null || !isSelectedHome(sysui, caller)) return Boolean.FALSE;
             boolean accepted = coordinator.onSignal(pkg, mode,
-                    mode == DeferredExpandCoordinator.MODE_EXPAND_NATIVE
-                            ? new DeferredExpandCoordinator.ExpandTiming(side, overlapMs) : null);
+                    new DeferredExpandCoordinator.ExpandTiming(side, overlapMs));
             if (accepted && mode == DeferredExpandCoordinator.MODE_SEED_EMERGE) {
                 SeedGeometry geom = geometryFor(pkg);
                 Rect hole = geom != null ? new Rect(geom.hole) : null;

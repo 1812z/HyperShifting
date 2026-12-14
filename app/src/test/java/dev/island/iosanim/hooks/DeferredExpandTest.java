@@ -32,9 +32,8 @@ public class DeferredExpandTest {
         }
 
         @Override
-        public Runnable postDelayed(Runnable action, long delayMs) {
+        public void postDelayed(Runnable action, long delayMs) {
             delayed.add(new Delayed(action, delayMs, false));
-            return action;
         }
 
         @Override
@@ -187,16 +186,67 @@ public class DeferredExpandTest {
         assertTrue(h.coordinator.captureStart(PKG, ctrl, bundle));
         assertTrue(h.coordinator.isActiveFlight(PKG));
 
-        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_SEED_EMERGE, null));
+        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_SEED_EMERGE, TIMING));
         h.drainPosted();
         assertTrue(h.dispatches.isEmpty());
-        assertFalse(h.delayed.get(0).cancelled);
+        assertTrue(h.delayed.get(0).cancelled);
+        assertFalse(h.delayed.get(1).cancelled);
         assertTrue(h.coordinator.isActiveFlight(PKG));
 
         assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_EXPAND_NATIVE, TIMING));
         h.drainPosted();
-        assertTrue(h.delayed.get(0).cancelled);
+        assertTrue(h.delayed.get(1).cancelled);
+        h.delayed.get(1).action.run();
         assertFalse(h.coordinator.isActiveFlight(PKG));
         assertEquals(List.of(new Harness.Call(ctrl, "close_app_no_anim", bundle)), h.dispatches);
+    }
+
+    @Test
+    public void missingExpandUsesTheDesktopDeadlineAndDiscardsAnAlreadyQueuedFallback() {
+        Harness h = new Harness();
+        Object ctrl = new Object();
+        Object bundle = new Object();
+        var entry = h.coordinator.arm(PKG, 2f, false, ctrl);
+        h.coordinator.onConfigResult(entry, true);
+        assertTrue(h.coordinator.captureStart(PKG, ctrl, bundle));
+        assertEquals(760L, h.delayed.get(0).delayMs);
+
+        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_SEED_EMERGE, TIMING));
+        assertEquals(329L, h.delayed.get(1).delayMs);
+        assertTrue(h.delayed.get(0).cancelled);
+        h.delayed.get(0).action.run();
+        assertTrue(h.dispatches.isEmpty());
+
+        // Duplicate seeds cannot extend the same flight's deadline.
+        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_SEED_EMERGE, TIMING));
+        assertEquals(2, h.delayed.size());
+        h.fireDelayed();
+        assertFalse(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_EXPAND_NATIVE, TIMING));
+        assertEquals(List.of(new Harness.Call(ctrl, "close_app_no_anim", bundle)), h.dispatches);
+        assertEquals(List.of(TIMING), h.timings);
+    }
+
+    @Test
+    public void earlySeedDeadlineSurvivesLateCaptureAndAnInterruptCancelsIt() {
+        Harness h = new Harness();
+        Object ctrl = new Object();
+        Object bundle = new Object();
+        var entry = h.coordinator.arm(PKG, 2f, false, ctrl);
+        h.coordinator.onConfigResult(entry, true);
+        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_SEED_EMERGE, TIMING));
+        h.fireDelayed();
+        assertTrue(h.dispatches.isEmpty());
+        assertTrue(h.coordinator.captureStart(PKG, ctrl, bundle));
+        assertEquals(List.of(new Harness.Call(ctrl, "close_app_no_anim", bundle)), h.dispatches);
+
+        entry = h.coordinator.arm(PKG, 2f, false, ctrl);
+        h.coordinator.onConfigResult(entry, true);
+        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_SEED_EMERGE, TIMING));
+        assertTrue(h.coordinator.captureStart(PKG, ctrl, bundle));
+        assertEquals(2, h.delayed.size());
+        h.coordinator.onInterrupt(PKG);
+        h.delayed.get(1).action.run();
+        assertTrue(h.delayed.get(1).cancelled);
+        assertEquals(1, h.dispatches.size());
     }
 }
