@@ -475,13 +475,16 @@ final class IslandTransitionMotionHook {
         MultiImpactPlayback impact = existing != null ? existing.impact : null;
         boolean carryImpact = impact != null && (impact.main == main || impact.main == small);
         PillRect impactSnapshot = carryImpact ? impact.currentRect() : null;
+        float impactDx = carryImpact ? impact.currentDx() : 0f;
         float impactTx = carryImpact ? impact.currentOffsetX() : 0f;
         float impactTy = carryImpact ? impact.currentOffsetY() : 0f;
         float impactArea = carryImpact ? impact.currentAreaOffset() : 0f;
         boolean impactOnMain = carryImpact && impact.main == main;
         boolean impactOnSmall = carryImpact && impact.main == small;
         PillRect start = impactSnapshot != null
-                ? impactSnapshot
+                ? new PillRect(impactSnapshot.left - impactDx, impactSnapshot.top,
+                        impactSnapshot.right - impactDx, impactSnapshot.bottom,
+                        impactSnapshot.cornerRadius, impactSnapshot.alpha)
                 : sym.splitApi.readBounds(sym, demoting ? small : main);
         if (start.width() < (carryImpact ? 1f : 1.5f) * big.height() || start.alpha < .1f
                 || Math.abs(start.centerY() - big.centerY()) > big.height() * .4f
@@ -494,14 +497,21 @@ final class IslandTransitionMotionHook {
         if (existing != null) {
             if (existing.seed != null) existing.seed.finish(false);
             if (existing.single != null) existing.single.finish(true);
-            if (existing.impact != null) existing.impact.finish(!carryImpact);
+            if (existing.impact != null) {
+                if (carryImpact) {
+                    existing.impact.finishKeep(main, small);
+                } else {
+                    existing.impact.finish(true);
+                }
+            }
             if (existing.split != null) existing.split.finish();
         }
         pendingSingle = null;
         WindowState ws = existing != null ? existing : new WindowState(main, name, now);
         ws.updateCandidate(main, name, now);
         ws.split = new SplitPlayback(sym, ws, window, main, small, start, big, end, x, y,
-                demoting, scale, now, impactTx, impactTy, impactArea, impactOnMain, impactOnSmall);
+                demoting, scale, now, impactDx, impactTx, impactTy, impactArea,
+                impactOnMain, impactOnSmall);
         windowStates.put(window, ws);
         if (ws.split.wasSkippingDraw) window.setWillNotDraw(false);
         window.getViewTreeObserver().addOnPreDrawListener(ws.split);
@@ -568,8 +578,12 @@ final class IslandTransitionMotionHook {
                 if (existingBig instanceof View bigView && bigView.isAttachedToWindow()
                         && "BigIsland".equals(bigStateName)) {
                     try {
-                        startMultiImpact(sym, ws, window, bigView, pkg, side, resolvedOverlap,
-                                existingSmall != null, scale, now);
+                        View smallView = existingSmall instanceof View sv && sv != bigView
+                                && sv.isAttachedToWindow()
+                                && "SmallIsland".equals(stateName(sym, sv))
+                                ? sv : null;
+                        startMultiImpact(sym, ws, window, bigView, smallView, pkg, side,
+                                resolvedOverlap, existingSmall != null, scale, now);
                     } catch (Throwable error) {
                         host.log(Log.WARN, "Multi impact start failed", error);
                     }
@@ -603,16 +617,26 @@ final class IslandTransitionMotionHook {
     }
 
     private void startMultiImpact(PluginSymbols sym, WindowState ws, View window, View bigView,
-            String pkg, float side, float overlapMs, boolean hasSmall, float scale, long now)
-            throws Exception {
+            View smallView, String pkg, float side, float overlapMs, boolean hasSmall,
+            float scale, long now) throws Exception {
         float baseTx;
         float baseTy;
         PillRect resting = null;
+        float smallBaseTx = 0f;
+        float smallBaseTy = 0f;
+        PillRect smallResting = null;
+        float smallGap = 12f;
         if (ws != null && ws.impact != null && ws.impact.main == bigView) {
             baseTx = ws.impact.baseTx;
             baseTy = ws.impact.baseTy;
             resting = ws.impact.resting;
-            ws.impact.finish(false);
+            if (smallView != null && ws.impact.small == smallView) {
+                smallBaseTx = ws.impact.smallBaseTx;
+                smallBaseTy = ws.impact.smallBaseTy;
+                smallResting = ws.impact.smallResting;
+                smallGap = ws.impact.smallGap;
+            }
+            ws.impact.finishKeep(bigView, smallView);
             ws = windowStates.get(window);
         } else {
             if (ws != null && ws.impact != null) {
@@ -635,6 +659,22 @@ final class IslandTransitionMotionHook {
                     bigRect.height() * 0.5f, 1f);
         }
         if (resting == null || resting.width() <= 0f || resting.height() <= 0f) return;
+
+        if (smallView != null && smallResting == null) {
+            float[] sProps = sym.splitApi.readPropsAndBounds(sym, smallView);
+            float sw = sProps[4] - sProps[2];
+            float sh = sProps[5] - sProps[3];
+            if (sh > 0f && sw > 0.5f * sh && sProps[2] >= resting.right) {
+                smallBaseTx = sProps[0];
+                smallBaseTy = sProps[1];
+                smallResting = new PillRect(sProps[2], sProps[3], sProps[4], sProps[5],
+                        Math.min(sw, sh) * 0.5f, 1f);
+                smallGap = Math.max(6f, smallResting.left - resting.right);
+            } else {
+                smallView = null;
+            }
+        }
+        boolean blockRightCollision = hasSmall && smallView == null;
         if (ws == null) {
             ws = new WindowState(bigView, "MultiImpact", now);
             windowStates.put(window, ws);
@@ -642,15 +682,18 @@ final class IslandTransitionMotionHook {
             ws.seed.finish(false);
         }
         MultiImpactPlayback playback = new MultiImpactPlayback(
-                sym, ws, window, bigView, pkg, resting, baseTx, baseTy,
-                side, overlapMs, hasSmall, scale, now);
+                sym, ws, window, bigView, smallView, pkg, resting, baseTx, baseTy,
+                smallResting, smallBaseTx, smallBaseTy, smallGap,
+                side, overlapMs, blockRightCollision, scale, now);
         ws.impact = playback;
         window.getViewTreeObserver().addOnPreDrawListener(playback);
         window.addOnAttachStateChangeListener(playback);
         bigView.invalidate();
+        if (smallView != null) smallView.invalidate();
         window.invalidate();
         host.log(Log.INFO, "Island multi impact " + pkg + " side=" + side
                 + " overlap=" + Math.round(overlapMs) + " hasSmall=" + hasSmall
+                + " coupledSmall=" + (smallView != null)
                 + " resting=" + Math.round(resting.left) + ".." + Math.round(resting.right)
                 + "x" + Math.round(resting.height()), null);
     }
@@ -785,7 +828,7 @@ final class IslandTransitionMotionHook {
         final View window, main, small;
         final PillRect start, big, end;
         final float targetX, targetY, scale;
-        final float impactTx, impactTy, impactArea;
+        final float impactDx, impactTx, impactTy, impactArea;
         final boolean hasImpactOnMain, hasImpactOnSmall;
         final boolean demoting, wasSkippingDraw;
         final long startMs;
@@ -798,7 +841,7 @@ final class IslandTransitionMotionHook {
         SplitPlayback(PluginSymbols sym, WindowState ws, View window, View main, View small,
                 PillRect start, PillRect big, PillRect end, float targetX, float targetY,
                 boolean demoting, float scale, long startMs,
-                float impactTx, float impactTy, float impactArea,
+                float impactDx, float impactTx, float impactTy, float impactArea,
                 boolean hasImpactOnMain, boolean hasImpactOnSmall)
                 throws Exception {
             mainBg = new Background(sym, main);
@@ -816,6 +859,7 @@ final class IslandTransitionMotionHook {
             this.demoting = demoting;
             this.scale = scale;
             this.startMs = startMs;
+            this.impactDx = impactDx;
             this.impactTx = impactTx;
             this.impactTy = impactTy;
             this.impactArea = impactArea;
@@ -848,31 +892,43 @@ final class IslandTransitionMotionHook {
                         return true;
                     }
                     drewFrame = true;
-                    float impactBlend = 1f - smoothRange(ms, 0f, 160f);
-                    float mainImpactTx = hasImpactOnMain ? impactTx * impactBlend : 0f;
-                    float mainImpactTy = hasImpactOnMain ? impactTy * impactBlend : 0f;
-                    float mainImpactArea = hasImpactOnMain ? impactArea * impactBlend : Float.NaN;
-                    float smallImpactTx = hasImpactOnSmall ? impactTx * impactBlend : 0f;
-                    float smallImpactTy = hasImpactOnSmall ? impactTy * impactBlend : 0f;
-                    float smallImpactArea = hasImpactOnSmall ? impactArea * impactBlend : Float.NaN;
                     IslandSplitMotion frame = new IslandSplitMotion(ms, start, big, end);
+                    float follow = IslandMultiImpactMotion.followThroughFactor(ms);
+                    float mainFollowDx = impactDx * follow;
+                    if (frame.small.alpha > 0f && ms > 180f && mainFollowDx > 0f) {
+                        mainFollowDx = Math.min(mainFollowDx,
+                                Math.max(0f, frame.small.left - frame.main.right - 4f));
+                    }
+                    float smallFollowDx = impactDx * follow * (1f - smoothRange(ms, 80f, 260f));
+                    PillRect shiftedMain = shiftPillX(frame.main, mainFollowDx);
+                    PillRect shiftedSmall = frame.small.alpha > 0f
+                            ? shiftPillX(frame.small, smallFollowDx) : frame.small;
+
+                    float tyBlend = 1f - smoothRange(ms, 0f, 220f);
+                    float mainImpactTx = hasImpactOnMain ? impactTx * follow : 0f;
+                    float mainImpactTy = hasImpactOnMain ? impactTy * tyBlend : 0f;
+                    float mainImpactArea = hasImpactOnMain ? impactArea * follow : Float.NaN;
+                    float smallImpactTx = hasImpactOnSmall ? impactTx * follow : 0f;
+                    float smallImpactTy = hasImpactOnSmall ? impactTy * tyBlend : 0f;
+                    float smallImpactArea = hasImpactOnSmall ? impactArea * follow : Float.NaN;
+
                     float reveal = frame.mainReveal;
                     float oldAlpha = demoting ? 0 : frame.outgoingAlpha;
                     float mainAlpha = oldAlpha + reveal;
                     float mainBlur = 1 - oldAlpha - reveal;
-                    sym.splitApi.apply(sym, main, frame.main, mainImpactTx, mainImpactTy, mainAlpha,
+                    sym.splitApi.apply(sym, main, shiftedMain, mainImpactTx, mainImpactTy, mainAlpha,
                             mainBlur, 0, 0, mainImpactArea);
                     if (demoting && frame.outgoingAlpha > 0) {
                         // Keep the original main content in place while it blurs away.
-                        sym.splitApi.apply(sym, small, frame.main, smallImpactTx, smallImpactTy,
+                        sym.splitApi.apply(sym, small, shiftedMain, smallImpactTx, smallImpactTy,
                                 frame.outgoingAlpha, 1 - frame.outgoingAlpha, 0, 0, smallImpactArea);
                     } else {
-                        float tx = targetX + frame.small.centerX() - end.centerX() + smallImpactTx;
-                        float ty = targetY + frame.small.centerY() - end.centerY() + smallImpactTy;
-                        sym.splitApi.apply(sym, small, frame.small, tx, ty, 0, 0,
+                        float tx = targetX + shiftedSmall.centerX() - end.centerX() + smallImpactTx;
+                        float ty = targetY + shiftedSmall.centerY() - end.centerY() + smallImpactTy;
+                        sym.splitApi.apply(sym, small, shiftedSmall, tx, ty, 0, 0,
                                 frame.smallReveal, 1 - frame.smallReveal, smallImpactArea);
                     }
-                    fusion = IslandMetaballMath.compute(frame.main, frame.small,
+                    fusion = IslandMetaballMath.compute(shiftedMain, shiftedSmall,
                             window.getResources().getDisplayMetrics().density, 0);
                     if (fusion.active && !loggedFusionGeometry) {
                         loggedFusionGeometry = true;
@@ -1116,37 +1172,53 @@ final class IslandTransitionMotionHook {
         @Override public void onViewAttachedToWindow(View view) {}
     }
 
+    private static PillRect shiftPillX(PillRect rect, float dx) {
+        if (Math.abs(dx) < 1e-3f) return rect;
+        return new PillRect(rect.left + dx, rect.top, rect.right + dx, rect.bottom,
+                rect.cornerRadius, rect.alpha);
+    }
+
     private final class MultiImpactPlayback implements ViewTreeObserver.OnPreDrawListener,
             View.OnAttachStateChangeListener {
         final WindowState ws;
         final View window, main;
+        View small;
         final String pkg;
         PillRect resting;
+        PillRect smallResting;
         float baseTx, baseTy;
+        float smallBaseTx, smallBaseTy, smallGap;
         final float side, overlapMs, scale;
-        final boolean hasSmall;
+        final boolean blockRightCollision;
         final long startMs;
         boolean returning;
         long returnStartMs;
         IslandMultiImpactMotion returnFrom;
         IslandMultiImpactMotion lastFrame;
 
-        MultiImpactPlayback(PluginSymbols sym, WindowState ws, View window, View main,
+        MultiImpactPlayback(PluginSymbols sym, WindowState ws, View window, View main, View small,
                 String pkg, PillRect resting, float baseTx, float baseTy,
-                float side, float overlapMs, boolean hasSmall, float scale, long startMs) {
+                PillRect smallResting, float smallBaseTx, float smallBaseTy, float smallGap,
+                float side, float overlapMs, boolean blockRightCollision, float scale, long startMs) {
             this.ws = ws;
             this.window = window;
             this.main = main;
+            this.small = small;
             this.pkg = pkg;
             this.resting = resting;
             this.baseTx = baseTx;
             this.baseTy = baseTy;
+            this.smallResting = smallResting;
+            this.smallBaseTx = smallBaseTx;
+            this.smallBaseTy = smallBaseTy;
+            this.smallGap = smallGap;
             this.side = side;
             this.overlapMs = overlapMs;
-            this.hasSmall = hasSmall;
+            this.blockRightCollision = blockRightCollision;
             this.scale = scale;
             this.startMs = startMs;
-            this.lastFrame = new IslandMultiImpactMotion(0f, resting, side, overlapMs, hasSmall);
+            this.lastFrame = new IslandMultiImpactMotion(
+                    0f, resting, side, overlapMs, blockRightCollision);
         }
 
         void updateResting(PluginSymbols sym, View view, Object target) throws Exception {
@@ -1172,6 +1244,10 @@ final class IslandTransitionMotionHook {
 
         PillRect currentRect() {
             return lastFrame != null ? lastFrame.rect : resting;
+        }
+
+        float currentDx() {
+            return lastFrame != null ? lastFrame.dx : 0f;
         }
 
         float currentOffsetX() {
@@ -1207,14 +1283,16 @@ final class IslandTransitionMotionHook {
                         frame = IslandMultiImpactMotion.interpolateToRest(
                                 retMs, returnFrom, resting, baseTx, baseTy);
                     } else {
-                        float ms = Math.max(0f, (now - startMs) / scale);
+                        // Home already stretches overlapMs with user speed, so drive impact 1:1 with wall-clock ms.
+                        float ms = Math.max(0f, now - startMs);
                         float totalMs = IslandMultiImpactMotion.clampOverlap(overlapMs)
-                                + IslandMultiImpactMotion.RETURN_MS;
+                                + IslandMultiImpactMotion.OVERTIME_SETTLE_MS;
                         if (ms >= totalMs) {
                             finish(true);
                             return true;
                         }
-                        frame = new IslandMultiImpactMotion(ms, resting, side, overlapMs, hasSmall);
+                        frame = new IslandMultiImpactMotion(
+                                ms, resting, side, overlapMs, blockRightCollision);
                     }
                     lastFrame = frame;
                     sym.splitApi.applySingle(sym, main, frame.rect,
@@ -1222,6 +1300,18 @@ final class IslandTransitionMotionHook {
                             1f, frame.contentBlur, frame.contentScale,
                             frame.areaOffset, frame.areaOffset);
                     main.invalidate();
+                    if (small != null && smallResting != null) {
+                        if (small.isAttachedToWindow() && "SmallIsland".equals(stateName(sym, small))) {
+                            PillRect smallRect = frame.coupledSmallRect(smallResting, smallGap);
+                            float sTx = smallBaseTx + (smallRect.centerX() - smallResting.centerX()) * 0.85f;
+                            float sTy = smallBaseTy + frame.dy;
+                            sym.splitApi.apply(sym, small, smallRect, sTx, sTy,
+                                    0f, 0f, 1f, frame.smallBlurAmount(), Float.NaN);
+                            small.invalidate();
+                        } else {
+                            small = null;
+                        }
+                    }
                     window.postInvalidateOnAnimation();
                 } catch (Throwable error) {
                     host.log(Log.WARN, "Multi impact frame failed", error);
@@ -1232,6 +1322,14 @@ final class IslandTransitionMotionHook {
         }
 
         void finish(boolean restoreDelegate) {
+            finishInternal(restoreDelegate, null, null);
+        }
+
+        void finishKeep(View keepMain, View keepSmall) {
+            finishInternal(true, keepMain, keepSmall);
+        }
+
+        private void finishInternal(boolean restoreDelegate, View keepMain, View keepSmall) {
             if (ws.impact != this) return;
             ws.impact = null;
             ViewTreeObserver observer = window.getViewTreeObserver();
@@ -1241,12 +1339,21 @@ final class IslandTransitionMotionHook {
                 windowStates.remove(window);
             }
             if (restoreDelegate && symbols != null) {
-                try {
-                    Object delegate = symbols.mGetAnimatorDelegate.invoke(main);
-                    if (delegate != null) symbols.splitApi.restore.invoke(delegate);
-                } catch (Throwable error) {
-                    host.log(Log.WARN, "Multi impact restore failed", error);
+                if (main != keepMain && main != keepSmall) {
+                    restoreViewDelegate(symbols, main);
                 }
+                if (small != null && small != keepMain && small != keepSmall) {
+                    restoreViewDelegate(symbols, small);
+                }
+            }
+        }
+
+        private void restoreViewDelegate(PluginSymbols sym, View view) {
+            try {
+                Object delegate = sym.mGetAnimatorDelegate.invoke(view);
+                if (delegate != null) sym.splitApi.restore.invoke(delegate);
+            } catch (Throwable error) {
+                host.log(Log.WARN, "Multi impact restore failed", error);
             }
         }
 
