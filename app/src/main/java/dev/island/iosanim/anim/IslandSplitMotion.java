@@ -26,7 +26,11 @@ public final class IslandSplitMotion {
         float tuck = Math.min(.90f * h, big.width() * .22f);
         float left = mix(start.left, big.left, settle) + tuck * LEFT.at(ms / 540f);
         float right = mix(start.right, big.right, settle);
-        float height = mix(start.height(), h, settle) + .18f * h * HEIGHT.at(ms / 360f);
+        // Avoid double-swelling when SplitPlayback inherits an already-swelled pre-impact pill.
+        float extraStartH = Math.max(0f, start.height() - h);
+        float swellScale = Math.max(0f, 1f - extraStartH / Math.max(1f, .16f * h));
+        float curveH = HEIGHT.at(ms / 360f);
+        float height = mix(start.height(), h, settle) + (curveH > 0f ? swellScale : 1f) * .18f * h * curveH;
         float y = mix(start.centerY(), big.centerY(), settle);
         main = new PillRect(left, y - height / 2, right, y + height / 2, height / 2, 1);
 
