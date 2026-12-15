@@ -7,6 +7,7 @@ import android.os.Build;
 import android.util.Log;
 
 import dev.island.iosanim.anim.IslandMetaballMath;
+import dev.island.iosanim.anim.IslandMetaballMath.PillRect;
 
 /** GPU AGSL RuntimeShader renderer for the smooth-min liquid metaball bridge between two islands. */
 final class IslandMetaballRenderer {
@@ -39,6 +40,7 @@ final class IslandMetaballRenderer {
             """;
 
     private final SystemUiIslandRuntime.Host host;
+    private final Paint pillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private RuntimeShader shader;
     private Paint paint;
     private boolean failed;
@@ -49,6 +51,21 @@ final class IslandMetaballRenderer {
 
     boolean isAvailable() {
         return !failed && Build.VERSION.SDK_INT >= 33;
+    }
+
+    boolean drawSplit(Canvas canvas, IslandMetaballMath.FusionState fusion, PillRect main,
+            PillRect small) {
+        if (draw(canvas, fusion)) return true;
+        drawPill(canvas, main);
+        drawPill(canvas, small);
+        return false;
+    }
+
+    private void drawPill(Canvas canvas, PillRect pill) {
+        if (pill.alpha <= 0f) return;
+        pillPaint.setAlpha(Math.round(255f * pill.alpha));
+        canvas.drawRoundRect(pill.left, pill.top, pill.right, pill.bottom,
+                pill.cornerRadius, pill.cornerRadius, pillPaint);
     }
 
     boolean draw(Canvas canvas, IslandMetaballMath.FusionState state) {

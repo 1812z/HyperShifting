@@ -57,6 +57,26 @@ public class IslandSingleAppearMotionTest {
     }
 
     @Test
+    public void desktopOverlapStaysInWallTimeAtEveryIslandRate() {
+        float overlap = 297f;
+        var atHandoff = new IslandSingleAppearMotion(overlap, BIG, HOLE, .8f, overlap);
+        for (float scale : new float[]{.5f, 1f, 2f}) {
+            var frame = new IslandSingleAppearMotion(overlap, BIG, HOLE, .8f, overlap, scale);
+            assertEquals(atHandoff.rect.width(), frame.rect.width(), .001f);
+            assertEquals(atHandoff.rect.centerX(), frame.rect.centerX(), .001f);
+
+            var showing = new IslandSingleAppearMotion(overlap + 250 * scale, BIG, HOLE,
+                    .8f, overlap, scale);
+            assertTrue(showing.contentAlpha > 0f);
+            int end = IslandSingleAppearMotion.durationMsForOverlap(overlap, scale);
+            assertEquals(Math.round(overlap + 520 * scale), end);
+            var settled = new IslandSingleAppearMotion(end, BIG, HOLE, .8f, overlap, scale);
+            assertEquals(0f, settled.contentBlur, .001f);
+            assertEquals(BIG.width(), settled.rect.width(), .001f);
+        }
+    }
+
+    @Test
     public void directionalMomentumSlingsOppositeToEntrySideAndOvershootsSubtly() {
         IslandSingleAppearMotion fromRight = new IslandSingleAppearMotion(360f, BIG, HOLE, 1f);
         IslandSingleAppearMotion fromLeft = new IslandSingleAppearMotion(360f, BIG, HOLE, -1f);

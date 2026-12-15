@@ -82,6 +82,35 @@ public final class IslandMetaballMath {
         }
     }
 
+    /** A split can form a neck once. Recoil may bring the pills close again after it pinches off. */
+    public static final class SplitBridge {
+        private boolean joined;
+        private boolean detached;
+
+        public FusionState sample(PillRect main, PillRect small, float density) {
+            if (detached) return FusionState.INACTIVE;
+
+            FusionState state = compute(main, small, density, 0);
+            if (state.active && hasNeck(state)) {
+                joined = true;
+                return state;
+            }
+            // A late first frame can already show the detached bubble.
+            detached = joined || state.active
+                    || (small.alpha >= 0.02f && small.left >= main.right);
+            return FusionState.INACTIVE;
+        }
+
+        private static boolean hasNeck(FusionState state) {
+            // Each rounded pill is an inset rectangle expanded by its corner radius.
+            float radii = state.r1 + state.r2;
+            float dx = Math.max(0, Math.abs(state.cx1 - state.cx2) - state.halfW1 - state.halfW2 + radii);
+            float dy = Math.max(0, Math.abs(state.cy1 - state.cy2) - state.halfH1 - state.halfH2 + radii);
+            // At the closest midpoint the shader subtracts k/4 from half the outline gap.
+            return Math.hypot(dx, dy) - radii < state.k * 0.5f;
+        }
+    }
+
     private IslandMetaballMath() {
     }
 

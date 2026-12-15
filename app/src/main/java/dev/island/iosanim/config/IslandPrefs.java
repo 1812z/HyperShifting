@@ -1,5 +1,7 @@
 package dev.island.iosanim.config;
 
+import android.content.SharedPreferences;
+
 /** Keys and defaults of the module's remote preference group. */
 public final class IslandPrefs {
 
@@ -15,10 +17,23 @@ public final class IslandPrefs {
     public static final int PROFILE_SPRING = 1;
     public static final int PROFILE_NATIVE = 2;
     public static final int DEFAULT_PROFILE = PROFILE_TABLE;
+    public static final String KEY_MINI_WINDOW_ENABLED = "mini_window_enabled";
+    public static final boolean DEFAULT_MINI_WINDOW_ENABLED = false;
 
-    /** Multiplies the app-card flight duration (ms). */
-    public static final String KEY_DURATION_SCALE = "duration_scale";
+    // The original setting follows the app window. Individual island scales start at 1.0x.
+    public static final String KEY_DESKTOP_DURATION_SCALE = "duration_scale";
+    public static final String KEY_DURATION_SCALE = KEY_DESKTOP_DURATION_SCALE;
+    public static final String KEY_ISLAND_DURATION_SCALE = "island_duration_scale";
     public static final float DEFAULT_DURATION_SCALE = 1.0f;
+    public static final String KEY_ISLAND_HORIZONTAL_FOLLOW = "island_horizontal_follow";
+    public static final boolean DEFAULT_ISLAND_HORIZONTAL_FOLLOW = true;
+    public static final String KEY_HANDOFF_OFFSET_MS = "handoff_offset_ms";
+    public static final int MAX_HANDOFF_OFFSET_MS = 300;
+    public static final int DEFAULT_HANDOFF_OFFSET_MS = 0;
+    public static final String KEY_SEED_POSITION_PERCENT = "seed_position_percent";
+    public static final int MIN_SEED_POSITION_PERCENT = 10;
+    public static final int MAX_SEED_POSITION_PERCENT = 90;
+    public static final int DEFAULT_SEED_POSITION_PERCENT = 65;
 
     /** Multiplies the single-island emergence & Q-bounce duration (ms). */
     public static final String KEY_SINGLE_APPEAR_DURATION_SCALE = "single_appear_duration_scale";
@@ -62,6 +77,65 @@ public final class IslandPrefs {
 
     public static final String KEY_RATE_CURVE = "rate_curve";
     public static final String DEFAULT_RATE_CURVE = "0.0000,0.0000;1.0000,1.0000";
+
+    public static boolean miniWindowEnabled(SharedPreferences preferences) {
+        if (preferences == null || !preferences.getBoolean(KEY_ENABLED, DEFAULT_ENABLED)
+                || !preferences.getBoolean(KEY_MINI_WINDOW_ENABLED, DEFAULT_MINI_WINDOW_ENABLED)) {
+            return false;
+        }
+        return supportsMiniWindowProfile(preferences.getInt(KEY_PROFILE, DEFAULT_PROFILE));
+    }
+
+    public static boolean supportsMiniWindowProfile(int profile) {
+        return profile == PROFILE_TABLE || profile == PROFILE_SPRING;
+    }
+
+    public static int readInitialBlur(SharedPreferences preferences) {
+        float blur = preferences.getFloat(KEY_INITIAL_BLUR, DEFAULT_INITIAL_BLUR);
+        return Math.round(blur >= 0 && blur <= MAX_INITIAL_BLUR ? blur : DEFAULT_INITIAL_BLUR);
+    }
+
+    public static boolean nativeAlpha(SharedPreferences preferences) {
+        return preferences.getInt(KEY_ALPHA_MODE, DEFAULT_ALPHA_MODE) == ALPHA_NATIVE;
+    }
+
+    public static float readDurationScale(SharedPreferences preferences, String key) {
+        return readDurationScale(preferences, key, DEFAULT_DURATION_SCALE);
+    }
+
+    public static float readDurationScale(SharedPreferences preferences, String key, float fallback) {
+        float scale = preferences == null ? fallback : preferences.getFloat(key, fallback);
+        return Float.isFinite(scale) && scale >= 0.5f && scale <= 2f ? scale : fallback;
+    }
+
+    public static float readSingleAppearScale(SharedPreferences preferences) {
+        if (preferences != null && preferences.contains(KEY_SINGLE_APPEAR_DURATION_SCALE)) {
+            return readDurationScale(preferences, KEY_SINGLE_APPEAR_DURATION_SCALE,
+                    DEFAULT_SINGLE_APPEAR_DURATION_SCALE);
+        }
+        return readDurationScale(preferences, KEY_ISLAND_DURATION_SCALE, DEFAULT_DURATION_SCALE);
+    }
+
+    public static float readSplitScale(SharedPreferences preferences) {
+        if (preferences != null && preferences.contains(KEY_SPLIT_DURATION_SCALE)) {
+            return readDurationScale(preferences, KEY_SPLIT_DURATION_SCALE,
+                    DEFAULT_SPLIT_DURATION_SCALE);
+        }
+        return readDurationScale(preferences, KEY_ISLAND_DURATION_SCALE, DEFAULT_DURATION_SCALE);
+    }
+
+    public static int readHandoffDelayMs(SharedPreferences preferences) {
+        int offset = preferences == null ? DEFAULT_HANDOFF_OFFSET_MS
+                : Math.round(preferences.getFloat(KEY_HANDOFF_OFFSET_MS, DEFAULT_HANDOFF_OFFSET_MS));
+        return Math.max(0, Math.min(MAX_HANDOFF_OFFSET_MS, offset));
+    }
+
+    public static int readSeedPositionPercent(SharedPreferences preferences) {
+        int percent = preferences == null ? DEFAULT_SEED_POSITION_PERCENT
+                : Math.round(preferences.getFloat(KEY_SEED_POSITION_PERCENT, DEFAULT_SEED_POSITION_PERCENT));
+        return percent >= MIN_SEED_POSITION_PERCENT && percent <= MAX_SEED_POSITION_PERCENT
+                ? percent : DEFAULT_SEED_POSITION_PERCENT;
+    }
 
     private IslandPrefs() {
     }

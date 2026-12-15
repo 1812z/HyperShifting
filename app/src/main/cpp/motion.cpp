@@ -10,6 +10,8 @@ namespace {
 
 constexpr float kSeedTriggerU = .08f;
 constexpr float kExpandTriggerU = .88f;
+// SystemUI can finish Home's remote transition as soon as it expands the island.
+constexpr float kAppAbsorbedU = .96f;
 constexpr float kHandoffFraction = .12f;
 
 struct SpringState {
@@ -187,7 +189,7 @@ WindowFrame Motion::appAt(float time, GenieWarp* genie) const {
 
     // Dissolve inside the 74x74 punch-hole right as the real native island expands on top.
     const float handoffAlpha = mix(start_.alpha, 1.f, smooth(0.f, kHandoffFraction, u));
-    const float fadeOut = 1.f - smooth(.74f, .96f, u);
+    const float fadeOut = 1.f - smooth(.74f, kAppAbsorbedU, u);
     const float alpha = handoffAlpha * fadeOut;
 
     if (genie && c.cardTilt && alpha > 0.f) {
@@ -280,13 +282,25 @@ FlightFrame Motion::sample(float elapsedMs, float originalAlpha) const {
     GenieWarp genie{};
     FlightFrame output{appAt(appTime, &genie), islandAt(islandTime), genie};
     output.seedSide = side_;
+    const float absorbT = c.customRate ? rateInverse(kAppAbsorbedU) : kAppAbsorbedU;
     const float seedT = c.customRate ? rateInverse(kSeedTriggerU) : kSeedTriggerU;
-    const float expandT = c.customRate ? rateInverse(kExpandTriggerU) : kExpandTriggerU;
-    const float overlapSpan = std::max(0.05f, expandT - seedT);
-    output.seedOverlapMs = std::max(60.f, overlapSpan * flightSpanMs * c.timeScale);
-    output.triggerSeed = c.deferExpand && elapsedMs > 0.f && uFlight >= kSeedTriggerU;
+    bool reachedSeed = uFlight >= kSeedTriggerU;
+    float remainingMs = std::max(0.05f, absorbT - seedT) * duration;
+    if (c.seedPosition > 0.f) {
+        const float startCenterY = start_.top + start_.height * .5f;
+        const float centerY = output.app.top + output.app.height * .5f;
+        const float travel = startCenterY - c.holeY;
+        // A reversal can already be centred on the hole. Use its remaining shrink distance.
+        const float position = travel > std::max(8.f, c.seedHeight * .5f)
+                ? (startCenterY - centerY) / travel
+                : (start_.width - output.app.width) / std::max(1.f, start_.width - c.seedWidth);
+        reachedSeed = position >= c.seedPosition;
+        remainingMs = absorbT * duration - clampedElapsed;
+    }
+    output.seedOverlapMs = std::max(60.f, remainingMs);
     output.triggerExpand = c.deferExpand && elapsedMs > 0.f &&
-                           (uFlight >= kExpandTriggerU || elapsedMs >= duration);
+                           (uFlight >= kAppAbsorbedU || elapsedMs >= duration);
+    output.triggerSeed = c.deferExpand && elapsedMs > 0.f && (reachedSeed || output.triggerExpand);
     if (elapsedMs <= 0.f) {
         output.app = start_;
         output.genie.active = false;

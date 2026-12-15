@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
 import android.util.TypedValue;
@@ -27,6 +28,7 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 import dev.island.iosanim.ModuleApplication;
+import dev.island.iosanim.R;
 import dev.island.iosanim.anim.IosProfile;
 import dev.island.iosanim.anim.RateCurve;
 import dev.island.iosanim.config.IslandPrefs;
@@ -40,6 +42,7 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
 
     private LinearLayout root;
     private TextView status;
+    private CheckBox miniWindow;
     private XposedService boundService;
     private SharedPreferences preferences;
     private float baseDurationMs = 333f;
@@ -81,12 +84,23 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
         addCheck("启用模块", IslandPrefs.KEY_ENABLED, IslandPrefs.DEFAULT_ENABLED);
         addChoice("曲线来源", IslandPrefs.KEY_PROFILE, IslandPrefs.DEFAULT_PROFILE,
                 new String[]{"iOS 实测曲线", "iOS 弹簧拟合", "HyperOS 原生"});
+        if (Build.VERSION.SDK_INT >= 37) {
+            miniWindow = addCheck(getString(R.string.mini_window_entry), IslandPrefs.KEY_MINI_WINDOW_ENABLED,
+                    IslandPrefs.DEFAULT_MINI_WINDOW_ENABLED);
+        }
         addSlider("卡片上岛时长", IslandPrefs.KEY_DURATION_SCALE, IslandPrefs.DEFAULT_DURATION_SCALE,
                 0.5f, 2.0f, 0.05f, "×");
         addSlider("单岛弹出时长", IslandPrefs.KEY_SINGLE_APPEAR_DURATION_SCALE,
                 IslandPrefs.DEFAULT_SINGLE_APPEAR_DURATION_SCALE, 0.5f, 2.0f, 0.05f, "×");
         addSlider("融球动效时长", IslandPrefs.KEY_SPLIT_DURATION_SCALE,
                 IslandPrefs.DEFAULT_SPLIT_DURATION_SCALE, 0.5f, 2.0f, 0.05f, "×");
+        addSlider(getString(R.string.seed_position_percent), IslandPrefs.KEY_SEED_POSITION_PERCENT,
+                IslandPrefs.DEFAULT_SEED_POSITION_PERCENT, IslandPrefs.MIN_SEED_POSITION_PERCENT,
+                IslandPrefs.MAX_SEED_POSITION_PERCENT, 5f, "%");
+        addSlider(getString(R.string.handoff_offset_ms), IslandPrefs.KEY_HANDOFF_OFFSET_MS,
+                IslandPrefs.DEFAULT_HANDOFF_OFFSET_MS, 0, IslandPrefs.MAX_HANDOFF_OFFSET_MS, 5f, "ms");
+        addCheck(getString(R.string.island_horizontal_follow), IslandPrefs.KEY_ISLAND_HORIZONTAL_FOLLOW,
+                IslandPrefs.DEFAULT_ISLAND_HORIZONTAL_FOLLOW);
         addSlider("初始模糊度", IslandPrefs.KEY_INITIAL_BLUR, IslandPrefs.DEFAULT_INITIAL_BLUR,
                 0f, IslandPrefs.MAX_INITIAL_BLUR, 5f, "%");
         addChoice("收拢目标", IslandPrefs.KEY_TARGET_MODE, IslandPrefs.DEFAULT_TARGET_MODE,
@@ -134,13 +148,13 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
                 status.setText("读取 LSPosed 配置失败，当前显示默认值。");
             }
         }
-        refresh(null);
         for (int i = 0; i < root.getChildCount(); i++) {
             View child = root.getChildAt(i);
             if (child != status) {
                 setViewTreeEnabled(child, preferences != null);
             }
         }
+        refresh(null);
         updateCurveButtons();
     }
 
@@ -160,6 +174,14 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
         } else {
             Consumer<Object> restore = controls.get(key);
             if (restore != null) restore.accept(values.get(key));
+        }
+        if (miniWindow != null) {
+            Object enabled = values.get(IslandPrefs.KEY_ENABLED);
+            Object profile = values.get(IslandPrefs.KEY_PROFILE);
+            miniWindow.setEnabled(canEdit()
+                    && (enabled instanceof Boolean saved ? saved : IslandPrefs.DEFAULT_ENABLED)
+                    && IslandPrefs.supportsMiniWindowProfile(
+                            profile instanceof Integer saved ? saved : IslandPrefs.DEFAULT_PROFILE));
         }
     }
 
@@ -184,7 +206,7 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
         root.addView(view);
     }
 
-    private void addCheck(String text, String key, boolean fallback) {
+    private CheckBox addCheck(String text, String key, boolean fallback) {
         CheckBox box = new CheckBox(this);
         box.setText(text);
         controls.put(key, value -> box.setChecked(value instanceof Boolean checked ? checked : fallback));
@@ -192,6 +214,7 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
             if (canEdit()) preferences.edit().putBoolean(key, box.isChecked()).apply();
         });
         root.addView(box);
+        return box;
     }
 
     private void addChoice(String text, String key, int fallback, String[] options) {

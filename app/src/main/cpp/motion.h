@@ -15,6 +15,7 @@ struct MotionConfig {
     bool cardTilt{true};
     bool customRate{};
     float rateSamples[41]{};
+    float seedPosition{};
 };
 
 // All lengths are in logical display pixels. No SurfaceControl or Android clock

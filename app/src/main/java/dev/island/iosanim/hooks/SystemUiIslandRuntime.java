@@ -14,6 +14,7 @@ import java.util.List;
 
 import dev.island.iosanim.anim.IosProfile;
 import dev.island.iosanim.config.IslandPrefs;
+import dev.island.iosanim.miniwindow.MiniWindowEntryAnimationHook;
 import io.github.libxposed.api.XposedInterface;
 
 /**
@@ -59,6 +60,7 @@ public final class SystemUiIslandRuntime {
 
     private final Host host;
     private final ClassLoader classLoader;
+    private volatile MiniWindowEntryAnimationHook miniWindow;
     private final List<XposedInterface.HookHandle> handles = new ArrayList<>();
 
     private final IdentityWeakMap<Object> configToController = new IdentityWeakMap<>();
@@ -108,15 +110,22 @@ public final class SystemUiIslandRuntime {
         this.classLoader = classLoader;
     }
 
+    public boolean isMiniWindowIdle() {
+        MiniWindowEntryAnimationHook hook = miniWindow;
+        return hook == null || hook.isIdle();
+    }
+
     public boolean install() {
         if (Build.VERSION.SDK_INT >= 37) {
+            miniWindow = MiniWindowEntryAnimationHook.install(host, classLoader);
             try {
-                new IslandFlightBridge(host, classLoader);
+                IslandFlightBridge bridge = new IslandFlightBridge(host, classLoader);
+                bridge.setMiniWindowAvailable(miniWindow != null);
                 host.log(Log.INFO, "Home flight bridge installed", null);
                 return true;
             } catch (Throwable error) {
                 host.log(Log.WARN, "Home flight bridge unavailable", error);
-                return false;
+                return miniWindow != null;
             }
         }
         try {
@@ -434,8 +443,7 @@ public final class SystemUiIslandRuntime {
         Object bounds = fInfoTaskBounds.get(info);
         float sourceWidth = bounds instanceof Rect && ((Rect) bounds).width() > 0
                 ? ((Rect) bounds).width() : width0;
-        float durationScale = preferences.getFloat(IslandPrefs.KEY_DURATION_SCALE,
-                IslandPrefs.DEFAULT_DURATION_SCALE);
+        float durationScale = IslandPrefs.readDurationScale(preferences, IslandPrefs.KEY_DESKTOP_DURATION_SCALE);
         return new IslandSession(controller, animator, IosProfile.load(), mode, durationScale,
                 sourceWidth,
                 fInfoCenterX.getFloat(info), fInfoCenterY.getFloat(info), width0, height0,

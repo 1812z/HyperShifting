@@ -59,7 +59,7 @@ struct Flight {
     char packageName[256]{};
     uint32_t packageLen{};
     int64_t requested{}, started{};
-    float minWidth{}, lastAlpha{}, lastSourceW{}, lastSourceH{};
+    float minWidth{}, lastAlpha{}, lastSourceW{}, lastSourceH{}, seedOverlapMs{};
     unsigned frames{};
     bool log{}, reversing{}, seedSent{}, expandSent{}, appDetached{};
 };
@@ -264,6 +264,15 @@ bool readConfig(const AParcel* parcel, MotionConfig& config, bool& log) {
             applySampleInts(rate.samples, config);
             hasRateInParcel = true;
         }
+        int32_t position[2]{};
+        const int32_t withPosition =
+                (hasRateInParcel ? withRate : withBlur) + static_cast<int32_t>(sizeof(position));
+        if (size >= withPosition + 4 &&
+            AParcel_marshal(parcel, reinterpret_cast<uint8_t*>(position),
+                            size - withPosition, sizeof(position)) == STATUS_OK &&
+            position[0] == 0x504f534e && position[1] >= 10 && position[1] <= 90) {
+            config.seedPosition = position[1] / 100.f;
+        }
     }
     config.timeScale = r.timeScale / 1000.f;
     MotionConfig homeCache{};
@@ -289,6 +298,7 @@ void queueSeedRelease(DeferredRelease& release, float side, float overlapMs) {
         return;
     }
     flight.seedSent = true;
+    flight.seedOverlapMs = overlapMs;
     AIBinder_incStrong(flight.proxy);
     release.seedProxy = flight.proxy;
     release.sendSeed = true;
@@ -309,7 +319,8 @@ void queueExpandRelease(DeferredRelease& release, float side = 0.f, float overla
         if (!release.sendSeed) {
             release.sideMilli =
                     std::clamp(static_cast<int32_t>(std::lround(side * 1000.f)), -1000, 1000);
-            release.overlapMs = std::clamp(static_cast<int32_t>(std::lround(overlapMs)), 60, 600);
+            const float seedOverlap = flight.seedSent ? flight.seedOverlapMs : overlapMs;
+            release.overlapMs = std::clamp(static_cast<int32_t>(std::lround(seedOverlap)), 60, 600);
         }
         release.len = flight.packageLen;
         std::memcpy(release.pkg, flight.packageName, flight.packageLen + 1);
@@ -539,8 +550,9 @@ bool sampleFlight(uint64_t generation, uintptr_t windowId, float w, float h,
             queueSeedRelease(release, output->seedSide, output->seedOverlapMs);
             if (firingSeed && flight.log) {
                 __android_log_print(ANDROID_LOG_INFO, "IslandAnim",
-                                    "Home seed trigger frames=%u side=%.2f overlap=%.0fms",
-                                    flight.frames, output->seedSide, output->seedOverlapMs);
+                                    "Home seed trigger frames=%u side=%.2f overlap=%.0fms position=%.0f%%",
+                                    flight.frames, output->seedSide, output->seedOverlapMs,
+                                    flight.config.seedPosition * 100.f);
             }
         }
         if (output->triggerExpand) {
@@ -569,8 +581,9 @@ bool previewFlight(uint64_t generation, FlightFrame* output) {
             queueSeedRelease(release, output->seedSide, output->seedOverlapMs);
             if (firingSeed && flight.log) {
                 __android_log_print(ANDROID_LOG_INFO, "IslandAnim",
-                                    "Home seed trigger frames=%u side=%.2f overlap=%.0fms",
-                                    flight.frames, output->seedSide, output->seedOverlapMs);
+                                    "Home seed trigger frames=%u side=%.2f overlap=%.0fms position=%.0f%%",
+                                    flight.frames, output->seedSide, output->seedOverlapMs,
+                                    flight.config.seedPosition * 100.f);
             }
         }
         if (output->triggerExpand) {

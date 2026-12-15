@@ -1,4 +1,10 @@
 <resources>
     <string name="app_name">iOS Island Anim</string>
+    <string name="desktop_duration_scale">桌面收拢时长倍率</string>
+    <string name="island_duration_scale">岛内动画时长倍率</string>
+    <string name="island_horizontal_follow">岛横向跟手</string>
+    <string name="seed_position_percent">上岛动画触发位置（越小越早）</string>
+    <string name="handoff_offset_ms">上岛触发后的延迟</string>
     <string name="module_description">Re-parameterizes the HyperOS Dynamic Island entry animation to follow iOS.</string>
+    <string name="mini_window_entry">小窗上岛动画</string>
 </resources>

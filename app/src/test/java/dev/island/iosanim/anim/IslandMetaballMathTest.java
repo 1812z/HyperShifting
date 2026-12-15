@@ -34,11 +34,12 @@ public final class IslandMetaballMathTest {
     public void splitGrowsFromInsideAndOnlyDetachesOnceBeforeMainReveal() {
         var main = new IslandMetaballMath.PillRect(363, 29, 804, 135, 53, 1);
         var small = new IslandMetaballMath.PillRect(816, 29, 922, 135, 53, 1);
+        var splitBridge = new IslandMetaballMath.SplitBridge();
         boolean fused = false;
         int detached = 0;
         for (int ms = 0; ms <= IslandSplitMotion.DURATION_MS; ms++) {
             var frame = new IslandSplitMotion(ms, main, main, small);
-            var bridge = IslandMetaballMath.compute(frame.main, frame.small, DENSITY, 0);
+            var bridge = splitBridge.sample(frame.main, frame.small, DENSITY);
             if (ms <= 68) {
                 assertEquals(0f, frame.small.alpha, 0f);
                 assertTrue(frame.small.right < frame.main.right);
@@ -52,7 +53,120 @@ public final class IslandMetaballMathTest {
             if (detached == 0) assertEquals(0, frame.mainReveal, 0f);
             fused = bridge.active;
         }
-        assertTrue(detached >= 190 && detached <= 220);
+        assertTrue(detached >= 180 && detached <= 220);
+    }
+
+    @Test
+    public void strongRecoilDoesNotReconnectAfterPinchOff() {
+        // Compact bounds from a HyperOS 4 device with a wide main island.
+        var main = new IslandMetaballMath.PillRect(339, 31, 1040, 156, 62.5f, 1);
+        var small = new IslandMetaballMath.PillRect(1055, 31, 1180, 156, 62.5f, 1);
+        float density = 3.6625f;
+        var attached = new IslandSplitMotion(150, main, main, small, 1f);
+        var pinched = new IslandSplitMotion(188, main, main, small, 1f);
+        var rebound = new IslandSplitMotion(385, main, main, small, 1f);
+
+        // The raw shader still accepts both frames. Only the rebound can form a neck.
+        assertTrue(IslandMetaballMath.compute(pinched.main, pinched.small, density, 0).active);
+        assertTrue(new IslandMetaballMath.SplitBridge().sample(rebound.main, rebound.small, density).active);
+
+        var bridge = new IslandMetaballMath.SplitBridge();
+        assertTrue(bridge.sample(attached.main, attached.small, density).active);
+        assertFalse(bridge.sample(pinched.main, pinched.small, density).active);
+        assertFalse(bridge.sample(rebound.main, rebound.small, density).active);
+
+        var lateBridge = new IslandMetaballMath.SplitBridge();
+        assertFalse(lateBridge.sample(pinched.main, pinched.small, density).active);
+        assertFalse(lateBridge.sample(rebound.main, rebound.small, density).active);
+    }
+
+    @Test
+    public void slowPlaybackBudsWithinTheDesktopHandoffAndKeepsTheReboundRate() {
+        var main = new IslandMetaballMath.PillRect(258, 23, 776, 117, 47, 1);
+        var small = new IslandMetaballMath.PillRect(787, 23, 881, 117, 47, 1);
+        float slow = 2f;
+        assertEquals(0f, IslandSplitMotion.timeAtDesktopHandoff(0f, slow), .001f);
+        var bud = new IslandSplitMotion(IslandSplitMotion.timeAtDesktopHandoff(50f, slow),
+                main, main, small, 0f);
+        assertTrue(bud.small.alpha > 0f);
+        assertTrue(bud.small.right > bud.main.right);
+        assertEquals(118f, IslandSplitMotion.timeAtDesktopHandoff(72f, slow), .001f);
+        assertEquals(268f, IslandSplitMotion.timeAtDesktopHandoff(372f, slow), .001f);
+        assertEquals(100f, IslandSplitMotion.timeAtDesktopHandoff(50f, .5f), .001f);
+    }
+
+    @Test
+    public void desktopPreviewStaysOnTheMainRimAndLeavesTheOccupiedPillClear() {
+        var main = new IslandMetaballMath.PillRect(258, 23, 776, 117, 47, 1);
+        var small = new IslandMetaballMath.PillRect(787, 23, 881, 117, 47, 1);
+        var timeline = new IslandSplitMotion.DesktopTimeline(1000, 430);
+        float limit = small.left - 4f;
+        float extension = limit - main.right;
+        assertEquals(main.right, IslandSplitMotion.desktopBud(timeline.phaseAt(1000), main, small, extension).right, 0f);
+        var early = IslandSplitMotion.desktopBud(timeline.phaseAt(1070), main, small, extension);
+        assertTrue(early.right > main.right);
+        assertTrue(IslandMetaballMath.compute(main, early, DENSITY, 0).active);
+        var last = IslandSplitMotion.desktopBud(timeline.phaseAt(1430), main, small, extension);
+        assertTrue(last.right < limit);
+        assertEquals(main.centerY(), last.centerY(), .001f);
+        var late = IslandSplitMotion.desktopBud(timeline.phaseAt(1490), main, small, extension);
+        assertTrue(late.right > last.right);
+        assertTrue(late.right < limit);
+        assertTrue(late.height() > last.height());
+    }
+
+    @Test
+    public void desktopTimelineKeepsPhaseAndVelocityAcrossDelayedHandoff() {
+        for (int leadMs : new int[]{60, 177, 430, 730}) {
+            var timeline = new IslandSplitMotion.DesktopTimeline(1000, leadMs);
+            for (int lateMs : new int[]{0, 30, 120}) {
+                long handoffAt = 1000L + leadMs + lateMs;
+                for (float scale : new float[]{.5f, 1f, 2f}) {
+                    var real = timeline.handoff(handoffAt, scale);
+                    assertEquals(timeline.phaseAt(handoffAt), real.phaseAt(handoffAt), .001f);
+                    float before = timeline.phaseAt(handoffAt) - timeline.phaseAt(handoffAt - 1);
+                    float after = real.phaseAt(handoffAt + 1) - real.phaseAt(handoffAt);
+                    assertTrue(before > 0f);
+                    assertEquals(before, after, .009f);
+                    assertEquals(10f / scale, real.phaseAt(handoffAt + 210) - real.phaseAt(handoffAt + 200), .001f);
+                }
+            }
+        }
+    }
+
+    @Test
+    public void desktopPreviewHandsOffWithoutRetractingOrPinchingTwice() {
+        var main = new IslandMetaballMath.PillRect(258, 23, 776, 117, 47, 1);
+        var small = new IslandMetaballMath.PillRect(787, 23, 881, 117, 47, 1);
+        var timeline = new IslandSplitMotion.DesktopTimeline(0, 430);
+        var real = timeline.handoff(458, 2f);
+        for (float extension : new float[]{7f, 26f}) {
+            var preview = IslandSplitMotion.desktopBud(timeline.phaseAt(458), main, small, extension);
+            for (float side : new float[]{-1f, 0f, 1f}) {
+                var bridge = new IslandMetaballMath.SplitBridge();
+                int detachments = 0;
+                boolean attached = true;
+                for (int now = 458; now < 1500; now++) {
+                    float phase = real.phaseAt(now);
+                    if (phase > IslandSplitMotion.DURATION_MS) break;
+                    var frame = new IslandSplitMotion(phase, main, main, small, side);
+                    float release = real.release(phase);
+                    var body = IslandSplitMotion.desktopMain(main, frame.main, release);
+                    var bubble = IslandSplitMotion.desktopSmall(phase, body, small, extension, frame, release);
+                    if (now == 458) {
+                        assertEquals(preview.right, bubble.right, .001f);
+                        assertEquals(preview.height(), bubble.height(), .001f);
+                        assertEquals(main.height(), body.height(), .001f);
+                    }
+                    boolean active = bridge.sample(body, bubble, DENSITY).active;
+                    if (now == 458) assertTrue(active);
+                    if (active) assertEquals(0, detachments);
+                    if (attached && !active) detachments++;
+                    attached = active;
+                }
+                assertEquals(1, detachments);
+            }
+        }
     }
 
     @Test
@@ -227,5 +341,22 @@ public final class IslandMetaballMathTest {
         assertEquals(small.left, end.small.left, 0.01f);
         assertEquals(small.right, end.small.right, 0.01f);
         assertEquals(0f, end.impactDx, 1e-4f);
+    }
+
+    @Test
+    public void disablingHorizontalFollowPreservesVerticalImpactAndBubbleTravel() {
+        var main = new IslandMetaballMath.PillRect(363, 29, 804, 135, 53, 1);
+        var small = new IslandMetaballMath.PillRect(816, 29, 922, 135, 53, 1);
+        var impact = new IslandSplitMotion(120, main, main, small, 1f);
+        var fixedSide = new IslandSplitMotion(120, main, main, small, 1f, false);
+        assertEquals(0f, fixedSide.impactDx, .001f);
+        assertEquals(impact.impactDy, fixedSide.impactDy, .001f);
+        assertEquals(impact.main.width(), fixedSide.main.width(), .001f);
+        assertEquals(impact.main.height(), fixedSide.main.height(), .001f);
+
+        var peak = new IslandSplitMotion(268, main, main, small, 1f, false);
+        var settled = new IslandSplitMotion(IslandSplitMotion.DURATION_MS, main, main, small, 1f, false);
+        assertTrue(peak.small.centerX() > settled.small.centerX());
+        assertTrue(peak.small.height() > settled.small.height());
     }
 }

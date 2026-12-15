@@ -25,7 +25,7 @@ public final class IslandAnimModule extends XposedModule {
 
     private volatile boolean systemUiProcess;
     private volatile ClassLoader systemUiLoader;
-    private SystemUiIslandRuntime runtime;
+    private volatile SystemUiIslandRuntime runtime;
     private volatile File homeRateCacheFile;
     private SharedPreferences homePrefs;
     private final SharedPreferences.OnSharedPreferenceChangeListener homePrefListener =
@@ -101,6 +101,8 @@ public final class IslandAnimModule extends XposedModule {
 
     @Override
     public boolean onHotReloading(XposedModuleInterface.HotReloadingParam param) {
+        SystemUiIslandRuntime installed = runtime;
+        if (installed != null && !installed.isMiniWindowIdle()) return false;
         if (systemUiLoader != null) param.setSavedInstanceState(systemUiLoader);
         return true;
     }
