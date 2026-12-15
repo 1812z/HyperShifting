@@ -25,17 +25,27 @@ final class DeferredExpandCoordinator {
         void dispatch(Object controller, String event, Object bundle, ExpandTiming timing);
     }
 
-    record ExpandTiming(float side, int overlapMs) {}
+    record ExpandTiming(float side, int overlapMs, boolean early) {
+        ExpandTiming(float side, int overlapMs) {
+            this(side, overlapMs, false);
+        }
+    }
 
     static final class Entry {
         final String pkg;
         final float durationScale;
         final boolean log;
         final int handoffDelayMs;
+        long generation;
+        int userId = -1;
         boolean confirmed;
         boolean startCaptured;
         boolean expandRequested;
         boolean seedReceived;
+        boolean earlyRequested;
+        boolean earlyReady;
+        boolean earlyDispatched;
+        boolean homeAbsorbed;
         boolean delayedHandoffStarted;
         boolean finished;
         Object pluginController;
@@ -43,6 +53,7 @@ final class DeferredExpandCoordinator {
         Object delayedCloseEnd;
         ExpandTiming timing;
         Runnable fallbackTask;
+        Runnable homeCompletion;
         int fallbackRevision;
 
         Entry(String pkg, float durationScale, boolean log, Object pluginController, int handoffDelayMs) {
@@ -58,6 +69,8 @@ final class DeferredExpandCoordinator {
     private final Scheduler scheduler;
     private final Dispatcher dispatcher;
     private Entry current;
+    private long generation;
+    private String latestPkg;
 
     DeferredExpandCoordinator(Scheduler scheduler, Dispatcher dispatcher) {
         this.scheduler = scheduler;
@@ -73,6 +86,8 @@ final class DeferredExpandCoordinator {
         Entry displaced = null;
         Runnable cancelTask = null;
         synchronized (lock) {
+            generation++;
+            latestPkg = null;
             if (current != null && !current.finished) {
                 displaced = current;
                 displaced.finished = true;
@@ -101,6 +116,8 @@ final class DeferredExpandCoordinator {
                 displaced.finished = true;
                 cancelTask = displaced.fallbackTask;
             }
+            entry.generation = ++generation;
+            latestPkg = pkg;
             current = entry;
         }
         if (cancelTask != null) scheduler.cancel(cancelTask);
@@ -112,6 +129,10 @@ final class DeferredExpandCoordinator {
     }
 
     void onConfigResult(Entry armed, boolean wroteDeferExpand) {
+        onConfigResult(armed, wroteDeferExpand, -1);
+    }
+
+    void onConfigResult(Entry armed, boolean wroteDeferExpand, int userId) {
         if (armed == null) return;
         Runnable cancelTask = null;
         String replayEvent = null;
@@ -119,6 +140,7 @@ final class DeferredExpandCoordinator {
             if (current != armed || armed.finished) return;
             if (wroteDeferExpand) {
                 armed.confirmed = true;
+                armed.userId = userId;
                 if (armed.startCaptured && armed.expandRequested) {
                     armed.finished = true;
                     current = null;
@@ -145,6 +167,7 @@ final class DeferredExpandCoordinator {
         if (pkg == null || pkg.isEmpty()) return false;
         Entry entry;
         boolean fireImmediately = false;
+        boolean startEarly;
         Runnable cancelTask = null;
         synchronized (lock) {
             if (current == null || current.finished || !pkg.equals(current.pkg)) return false;
@@ -152,6 +175,7 @@ final class DeferredExpandCoordinator {
             entry.pluginController = controller != null ? controller : entry.pluginController;
             entry.startBundle = bundleCopy;
             entry.startCaptured = true;
+            startEarly = entry.earlyReady;
             if (entry.expandRequested && entry.confirmed) {
                 entry.finished = true;
                 current = null;
@@ -164,15 +188,82 @@ final class DeferredExpandCoordinator {
         if (cancelTask != null) scheduler.cancel(cancelTask);
         if (fireImmediately) {
             dispatch(entry, "close_app_no_anim");
-            return true;
+        } else if (startEarly) {
+            scheduler.post(() -> dispatchEarly(entry));
         }
         return true;
     }
 
-    boolean isActiveFlight(String pkg) {
-        if (pkg == null || pkg.isEmpty()) return false;
+    boolean isActiveFlight(Entry flight) {
         synchronized (lock) {
-            return current != null && !current.finished && current.confirmed && pkg.equals(current.pkg);
+            return flight != null && current == flight && !flight.finished && flight.confirmed;
+        }
+    }
+
+    Entry acceptSeed(String pkg, ExpandTiming timing) {
+        return acceptSeed(pkg, timing, false);
+    }
+
+    Entry acceptSeed(String pkg, ExpandTiming timing, boolean early) {
+        Entry flight;
+        synchronized (lock) {
+            flight = current;
+            if (flight == null || !flight.pkg.equals(pkg) || flight.finished || !flight.confirmed
+                    || flight.seedReceived || flight.expandRequested || flight.delayedHandoffStarted
+                    || timing == null || timing.overlapMs <= 0) return null;
+            flight.seedReceived = true;
+            flight.timing = timing;
+            flight.earlyRequested = early;
+            // Keep the launcher's deadline even if the stock close-start callback arrives later.
+            long remainingMs = Math.min(600, timing.overlapMs);
+            scheduleFallbackLocked(flight, remainingMs + HANDOFF_GRACE_MS + flight.handoffDelayMs);
+        }
+        if (early) {
+            Runnable activate = () -> activateEarly(flight);
+            if (flight.handoffDelayMs == 0) scheduler.post(activate);
+            else scheduler.postDelayed(activate, flight.handoffDelayMs);
+        }
+        return flight;
+    }
+
+    private void activateEarly(Entry flight) {
+        synchronized (lock) {
+            if (current != flight || flight.finished || flight.expandRequested) return;
+            flight.earlyReady = true;
+        }
+        dispatchEarly(flight);
+    }
+
+    private void dispatchEarly(Entry flight) {
+        boolean absorbed;
+        Runnable cancelTask = null;
+        ExpandTiming timing;
+        synchronized (lock) {
+            if (current != flight || flight.finished || !flight.confirmed || !flight.startCaptured
+                    || !flight.earlyReady || flight.earlyDispatched || flight.expandRequested) return;
+            flight.earlyDispatched = true;
+            absorbed = flight.homeAbsorbed;
+            timing = new ExpandTiming(flight.timing.side,
+                    Math.max(60, flight.timing.overlapMs - flight.handoffDelayMs), true);
+            if (absorbed) {
+                flight.finished = true;
+                current = null;
+                cancelTask = flight.fallbackTask;
+            }
+        }
+        if (cancelTask != null) scheduler.cancel(cancelTask);
+        dispatcher.dispatch(flight.pluginController, "close_app_no_anim", flight.startBundle, timing);
+        if (absorbed) dispatchCloseEnd(flight);
+    }
+
+    boolean deferHomeCompletion(String pkg, int userId, Runnable completion) {
+        synchronized (lock) {
+            if (current == null || !current.earlyDispatched || current.homeAbsorbed
+                    || !current.pkg.equals(pkg) || (current.userId >= 0 && current.userId != userId)) {
+                return false;
+            }
+            if (current.homeCompletion == null) current.homeCompletion = completion;
+            return true;
         }
     }
 
@@ -183,28 +274,20 @@ final class DeferredExpandCoordinator {
         String event = null;
         synchronized (lock) {
             if (current == null || current.finished || !pkg.equals(current.pkg)) return false;
-            if (mode == MODE_SEED_EMERGE) {
-                if (current.confirmed && !current.seedReceived && !current.expandRequested
-                        && !current.delayedHandoffStarted
-                        && timing != null && timing.overlapMs > 0) {
-                    current.seedReceived = true;
-                    current.timing = timing;
-                    // Home measures the remaining flight at the seed frame. Keep this deadline
-                    // even if the stock close-start callback has yet to be delivered.
-                    long remainingMs = Math.min(600, timing.overlapMs);
-                    scheduleFallbackLocked(current, remainingMs + HANDOFF_GRACE_MS + current.handoffDelayMs);
-                }
-                return current.confirmed;
-            }
             if (mode == MODE_EXPAND_NATIVE) {
-                current.timing = timing;
-                if (current.handoffDelayMs > 0 && !current.expandRequested) {
-                    startDelayedHandoffLocked(current);
-                    return true;
-                }
-                if (!current.confirmed || !current.startCaptured) {
-                    current.expandRequested = true;
-                    return true;
+                if (current.earlyRequested) {
+                    current.homeAbsorbed = true;
+                    if (!current.earlyDispatched) return true;
+                } else {
+                    current.timing = timing;
+                    if (current.handoffDelayMs > 0 && !current.expandRequested) {
+                        startDelayedHandoffLocked(current);
+                        return true;
+                    }
+                    if (!current.confirmed || !current.startCaptured) {
+                        current.expandRequested = true;
+                        return true;
+                    }
                 }
                 done = current;
                 done.finished = true;
@@ -225,7 +308,8 @@ final class DeferredExpandCoordinator {
         if (event != null) {
             final Entry entry = done;
             final String ev = event;
-            scheduler.post(() -> dispatch(entry, ev));
+            if (entry.earlyDispatched) releaseHomeCompletion(entry);
+            else scheduler.post(() -> dispatch(entry, ev));
         }
         return true;
     }
@@ -236,7 +320,13 @@ final class DeferredExpandCoordinator {
         Runnable cancelTask = null;
         synchronized (lock) {
             if (current == null || current.finished || !pkg.equals(current.pkg)) return false;
-            if (current.handoffDelayMs > 0 && current.confirmed && current.startCaptured && bundle != null) {
+            if (current.earlyRequested && !current.earlyDispatched) {
+                current.homeAbsorbed = true;
+                current.delayedCloseEnd = bundle;
+                return true;
+            }
+            if (!current.earlyRequested && current.handoffDelayMs > 0
+                    && current.confirmed && current.startCaptured && bundle != null) {
                 current.delayedCloseEnd = bundle;
                 startDelayedHandoffLocked(current);
                 return true;
@@ -247,7 +337,9 @@ final class DeferredExpandCoordinator {
             cancelTask = done.fallbackTask;
         }
         if (cancelTask != null) scheduler.cancel(cancelTask);
-        if (done.startCaptured) {
+        if (done.earlyDispatched) {
+            releaseHomeCompletion(done);
+        } else if (done.startCaptured) {
             dispatch(done, "close_app_no_anim");
         }
         return false;
@@ -256,6 +348,10 @@ final class DeferredExpandCoordinator {
     void onInterrupt(String pkg) {
         Runnable cancelTask = null;
         synchronized (lock) {
+            if (latestPkg != null && (pkg == null || pkg.isEmpty() || pkg.equals(latestPkg))) {
+                generation++;
+                latestPkg = null;
+            }
             if (current == null || current.finished) return;
             if (pkg != null && !pkg.isEmpty() && !pkg.equals(current.pkg)) return;
             current.finished = true;
@@ -290,13 +386,30 @@ final class DeferredExpandCoordinator {
             token.finished = true;
             current = null;
         }
-        dispatch(token, "close_app_no_anim");
+        if (token.earlyDispatched) releaseHomeCompletion(token);
+        else dispatch(token, "close_app_no_anim");
     }
 
     private void dispatch(Entry entry, String event) {
+        if (entry.earlyDispatched) return;
         dispatcher.dispatch(entry.pluginController, event, entry.startBundle, entry.timing);
+        dispatchCloseEnd(entry);
+    }
+
+    private void dispatchCloseEnd(Entry entry) {
         if (entry.delayedCloseEnd != null) {
             dispatcher.dispatch(entry.pluginController, "close_app_end", entry.delayedCloseEnd, null);
         }
+    }
+
+    private void releaseHomeCompletion(Entry entry) {
+        Runnable completion = entry.homeCompletion;
+        if (completion == null) return;
+        scheduler.post(() -> {
+            synchronized (lock) {
+                if (generation != entry.generation) return;
+            }
+            completion.run();
+        });
     }
 }

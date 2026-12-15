@@ -96,6 +96,80 @@ public final class IslandMetaballMathTest {
     }
 
     @Test
+    public void desktopPreviewStaysOnTheMainRimAndLeavesTheOccupiedPillClear() {
+        var main = new IslandMetaballMath.PillRect(258, 23, 776, 117, 47, 1);
+        var small = new IslandMetaballMath.PillRect(787, 23, 881, 117, 47, 1);
+        var timeline = new IslandSplitMotion.DesktopTimeline(1000, 430);
+        float limit = small.left - 4f;
+        float extension = limit - main.right;
+        assertEquals(main.right, IslandSplitMotion.desktopBud(timeline.phaseAt(1000), main, small, extension).right, 0f);
+        var early = IslandSplitMotion.desktopBud(timeline.phaseAt(1070), main, small, extension);
+        assertTrue(early.right > main.right);
+        assertTrue(IslandMetaballMath.compute(main, early, DENSITY, 0).active);
+        var last = IslandSplitMotion.desktopBud(timeline.phaseAt(1430), main, small, extension);
+        assertTrue(last.right < limit);
+        assertEquals(main.centerY(), last.centerY(), .001f);
+        var late = IslandSplitMotion.desktopBud(timeline.phaseAt(1490), main, small, extension);
+        assertTrue(late.right > last.right);
+        assertTrue(late.right < limit);
+        assertTrue(late.height() > last.height());
+    }
+
+    @Test
+    public void desktopTimelineKeepsPhaseAndVelocityAcrossDelayedHandoff() {
+        for (int leadMs : new int[]{60, 177, 430, 730}) {
+            var timeline = new IslandSplitMotion.DesktopTimeline(1000, leadMs);
+            for (int lateMs : new int[]{0, 30, 120}) {
+                long handoffAt = 1000L + leadMs + lateMs;
+                for (float scale : new float[]{.5f, 1f, 2f}) {
+                    var real = timeline.handoff(handoffAt, scale);
+                    assertEquals(timeline.phaseAt(handoffAt), real.phaseAt(handoffAt), .001f);
+                    float before = timeline.phaseAt(handoffAt) - timeline.phaseAt(handoffAt - 1);
+                    float after = real.phaseAt(handoffAt + 1) - real.phaseAt(handoffAt);
+                    assertTrue(before > 0f);
+                    assertEquals(before, after, .009f);
+                    assertEquals(10f / scale, real.phaseAt(handoffAt + 210) - real.phaseAt(handoffAt + 200), .001f);
+                }
+            }
+        }
+    }
+
+    @Test
+    public void desktopPreviewHandsOffWithoutRetractingOrPinchingTwice() {
+        var main = new IslandMetaballMath.PillRect(258, 23, 776, 117, 47, 1);
+        var small = new IslandMetaballMath.PillRect(787, 23, 881, 117, 47, 1);
+        var timeline = new IslandSplitMotion.DesktopTimeline(0, 430);
+        var real = timeline.handoff(458, 2f);
+        for (float extension : new float[]{7f, 26f}) {
+            var preview = IslandSplitMotion.desktopBud(timeline.phaseAt(458), main, small, extension);
+            for (float side : new float[]{-1f, 0f, 1f}) {
+                var bridge = new IslandMetaballMath.SplitBridge();
+                int detachments = 0;
+                boolean attached = true;
+                for (int now = 458; now < 1500; now++) {
+                    float phase = real.phaseAt(now);
+                    if (phase > IslandSplitMotion.DURATION_MS) break;
+                    var frame = new IslandSplitMotion(phase, main, main, small, side);
+                    float release = real.release(phase);
+                    var body = IslandSplitMotion.desktopMain(main, frame.main, release);
+                    var bubble = IslandSplitMotion.desktopSmall(phase, body, small, extension, frame, release);
+                    if (now == 458) {
+                        assertEquals(preview.right, bubble.right, .001f);
+                        assertEquals(preview.height(), bubble.height(), .001f);
+                        assertEquals(main.height(), body.height(), .001f);
+                    }
+                    boolean active = bridge.sample(body, bubble, DENSITY).active;
+                    if (now == 458) assertTrue(active);
+                    if (active) assertEquals(0, detachments);
+                    if (attached && !active) detachments++;
+                    attached = active;
+                }
+                assertEquals(1, detachments);
+            }
+        }
+    }
+
+    @Test
     public void bubbleOvershootsFirstAndBothReturnToNativeBounds() {
         var main = new IslandMetaballMath.PillRect(363, 29, 804, 135, 53, 1);
         var small = new IslandMetaballMath.PillRect(816, 29, 922, 135, 53, 1);

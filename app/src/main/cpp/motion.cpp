@@ -217,11 +217,23 @@ FlightFrame Motion::sample(float elapsedMs, float originalAlpha) const {
     const float flightSpanMs = std::max(profile::kDurationMs - startTimeMs, 1.f);
     const float uFlight = unit((time - startTimeMs) / flightSpanMs);
     output.seedSide = side_;
-    output.seedOverlapMs = std::max(60.f, (kAppAbsorbedU - kSeedTriggerU) *
-                                            flightSpanMs * c.timeScale);
-    output.triggerSeed = c.deferExpand && elapsedMs > 0.f && uFlight >= kSeedTriggerU;
+    bool reachedSeed = uFlight >= kSeedTriggerU;
+    float remainingMs = (kAppAbsorbedU - kSeedTriggerU) * duration;
+    if (c.seedPosition > 0.f) {
+        const float startCenterY = start_.top + start_.height * .5f;
+        const float centerY = output.app.top + output.app.height * .5f;
+        const float travel = startCenterY - c.holeY;
+        // A reversal can already be centred on the hole. Use its remaining shrink distance.
+        const float position = travel > std::max(8.f, c.seedHeight * .5f)
+                ? (startCenterY - centerY) / travel
+                : (start_.width - output.app.width) / std::max(1.f, start_.width - c.seedWidth);
+        reachedSeed = position >= c.seedPosition;
+        remainingMs = kAppAbsorbedU * duration - clampedElapsed;
+    }
+    output.seedOverlapMs = std::max(60.f, remainingMs);
     output.triggerExpand = c.deferExpand && elapsedMs > 0.f &&
                            (uFlight >= kAppAbsorbedU || elapsedMs >= duration);
+    output.triggerSeed = c.deferExpand && elapsedMs > 0.f && (reachedSeed || output.triggerExpand);
     if (elapsedMs <= 0.f) {
         output.app = start_;
         output.preserveAppTransform = true;

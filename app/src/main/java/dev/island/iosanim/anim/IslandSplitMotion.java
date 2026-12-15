@@ -7,6 +7,9 @@ public final class IslandSplitMotion {
     public static final int DURATION_MS = 560;
     private static final float REVEAL_START_MS = 118f;
     private static final float DESKTOP_LEAD_LIMIT_MS = 72f;
+    private static final float DESKTOP_SEED_PHASE = 68f;
+    private static final float DESKTOP_ABSORBED_PHASE = 108f;
+    private static final float DESKTOP_WAIT_PHASE = 120f;
 
     // The right edge settles while the left edge is still drawn in. The bubble reaches
     // full height at separation, then overshoots before the main island does (f204–220).
@@ -73,7 +76,7 @@ public final class IslandSplitMotion {
         float halfH = end.height() * size / 2;
         small = new PillRect(x - halfW, cy - halfH, x + halfW, cy + halfH,
                 Math.min(halfW, halfH), bud <= 0 ? 0 : 1);
-        outgoingAlpha = 1 - smooth(ms, 0, 68);
+        outgoingAlpha = 1f - smooth(ms, 0f, 68f);
         smallReveal = smooth(ms, REVEAL_START_MS, 301);
         mainReveal = smooth(ms, 224, 475);
     }
@@ -85,6 +88,73 @@ public final class IslandSplitMotion {
         float remaining = 1f - Math.min(1f, elapsedMs / leadMs);
         float advance = REVEAL_START_MS - leadMs / scale;
         return elapsedMs / scale + advance * (1f - remaining * remaining);
+    }
+
+    public record DesktopTimeline(long startsAt, int leadMs) {
+        public float phaseAt(long now) {
+            float elapsed = Math.max(0L, now - startsAt);
+            float rate = (DESKTOP_ABSORBED_PHASE - DESKTOP_SEED_PHASE) / Math.max(1, leadMs);
+            if (elapsed <= leadMs) return DESKTOP_SEED_PHASE + elapsed * rate;
+            // Late views can still advance the rim without detaching the incoming shape.
+            float late = (elapsed - leadMs) * rate;
+            float room = DESKTOP_WAIT_PHASE - DESKTOP_ABSORBED_PHASE;
+            return DESKTOP_ABSORBED_PHASE + room * late / (room + late);
+        }
+
+        public DesktopContinuation handoff(long now, float scale) {
+            float elapsed = Math.max(0L, now - startsAt);
+            float rate = (DESKTOP_ABSORBED_PHASE - DESKTOP_SEED_PHASE) / Math.max(1, leadMs);
+            float room = DESKTOP_WAIT_PHASE - DESKTOP_ABSORBED_PHASE;
+            float ratio = room / (room + Math.max(0f, elapsed - leadMs) * rate);
+            return new DesktopContinuation(now, phaseAt(now), rate * ratio * ratio, 1f / scale);
+        }
+    }
+
+    public record DesktopContinuation(long startsAt, float startPhase, float initialRate, float rate) {
+        private static final float RATE_RAMP_MS = 72f;
+
+        public float phaseAt(long now) {
+            float elapsed = Math.max(0L, now - startsAt);
+            float t = Math.min(1f, elapsed / RATE_RAMP_MS);
+            // Integrate a smooth change of rate so neither phase nor velocity jumps at takeover.
+            float ramp = t * t * t * (1f - .5f * t);
+            return startPhase + initialRate * Math.min(elapsed, RATE_RAMP_MS)
+                    + (rate - initialRate) * RATE_RAMP_MS * ramp
+                    + rate * Math.max(0f, elapsed - RATE_RAMP_MS);
+        }
+
+        public float release(float phase) {
+            return smooth(phase, startPhase, Math.max(156f, startPhase + 56f));
+        }
+    }
+
+    public static PillRect desktopBud(float phase, PillRect main, PillRect target, float extension) {
+        float grow = Math.max(0f, Math.min(1f, (phase - DESKTOP_SEED_PHASE) / 68f));
+        float right = main.right + extension * grow;
+        float height = mix(.26f, .58f, grow) * target.height();
+        return new PillRect(right - mix(.48f, .62f, grow) * target.width(), main.centerY() - height / 2f,
+                right, main.centerY() + height / 2f, height / 2f, 1f);
+    }
+
+    public static PillRect desktopSmall(float phase, PillRect main, PillRect seedTarget, float extension,
+            IslandSplitMotion motion, float release) {
+        if (release >= 1f) return motion.small;
+        PillRect bud = desktopBud(phase, main, seedTarget, extension);
+        float dx = main.right - motion.main.right;
+        float dy = main.centerY() - motion.main.centerY();
+        float right = Math.max(bud.right, mix(bud.right, motion.small.right + dx, release));
+        return new PillRect(right - mix(bud.width(), motion.small.width(), release),
+                mix(bud.top, motion.small.top + dy, release), right,
+                mix(bud.bottom, motion.small.bottom + dy, release),
+                mix(bud.cornerRadius, motion.small.cornerRadius, release), 1f);
+    }
+
+    public static PillRect desktopMain(PillRect start, PillRect moving, float release) {
+        if (release >= 1f) return moving;
+        float top = mix(start.top, moving.top, release);
+        float bottom = mix(start.bottom, moving.bottom, release);
+        return new PillRect(mix(start.left, moving.left, release), top,
+                mix(start.right, moving.right, release), bottom, (bottom - top) * .5f, 1f);
     }
 
     private static float mix(float a, float b, float t) {

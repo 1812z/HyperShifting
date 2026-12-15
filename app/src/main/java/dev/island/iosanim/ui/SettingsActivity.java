@@ -69,9 +69,11 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
                 IslandPrefs.DEFAULT_DURATION_SCALE, 0.5f, 2.0f, 0.05f, "×");
         addSlider(getString(R.string.island_duration_scale), IslandPrefs.KEY_ISLAND_DURATION_SCALE,
                 IslandPrefs.DEFAULT_DURATION_SCALE, 0.5f, 2.0f, 0.05f, "×");
+        addSlider(getString(R.string.seed_position_percent), IslandPrefs.KEY_SEED_POSITION_PERCENT,
+                IslandPrefs.DEFAULT_SEED_POSITION_PERCENT, IslandPrefs.MIN_SEED_POSITION_PERCENT,
+                IslandPrefs.MAX_SEED_POSITION_PERCENT, 5f, "%");
         addSlider(getString(R.string.handoff_offset_ms), IslandPrefs.KEY_HANDOFF_OFFSET_MS,
-                IslandPrefs.DEFAULT_HANDOFF_OFFSET_MS,
-                IslandPrefs.MIN_HANDOFF_OFFSET_MS, IslandPrefs.MAX_HANDOFF_OFFSET_MS, 5f, "ms");
+                IslandPrefs.DEFAULT_HANDOFF_OFFSET_MS, 0, IslandPrefs.MAX_HANDOFF_OFFSET_MS, 5f, "ms");
         addCheck(getString(R.string.island_horizontal_follow), IslandPrefs.KEY_ISLAND_HORIZONTAL_FOLLOW,
                 IslandPrefs.DEFAULT_ISLAND_HORIZONTAL_FOLLOW);
         addSlider("初始模糊度", IslandPrefs.KEY_INITIAL_BLUR, IslandPrefs.DEFAULT_INITIAL_BLUR,

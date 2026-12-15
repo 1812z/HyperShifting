@@ -208,11 +208,66 @@ void checkHandoff() {
         }
     }
 }
+
+void checkPositionBasedPreview() {
+    MotionConfig config{1080, 2400, {253, 23, 528, 94}, 528, 94, 540, 70, 61, 61,
+                        1.f, false, false, true};
+    const WindowFrame start{105, 260, 800, 1778, 70, 1};
+    const float startY = start.top + start.height * .5f;
+    float previousAtOne = 0.f;
+    for (float position : {.25f, .65f, .85f}) {
+        config.seedPosition = position;
+        float atOne = 0.f;
+        for (float scale : {1.f, 2.f}) {
+            config.timeScale = scale;
+            Motion motion;
+            motion.begin(config, start);
+            const float duration = motion.durationMs();
+            float firstSeed = -1.f;
+            for (int i = 0; i <= 1000; ++i) {
+                const float ms = duration * i / 1000.f;
+                const auto frame = motion.sample(ms, 1.f);
+                const float y = frame.app.top + frame.app.height * .5f;
+                const float travelled = (startY - y) / (startY - config.holeY);
+                if (frame.triggerSeed && firstSeed < 0.f) {
+                    assert(travelled >= position && travelled - position < .015f);
+                    assert(std::abs(frame.seedOverlapMs - std::max(60.f, .96f * duration - ms)) < .01f);
+                    firstSeed = ms;
+                }
+                if (frame.triggerExpand) assert(frame.app.alpha <= .001f);
+            }
+            assert(firstSeed > 0.f);
+            if (scale == 1.f) {
+                atOne = firstSeed;
+                assert(atOne > previousAtOne);
+            } else {
+                assert(std::abs(firstSeed - atOne * 2.f) < .1f);
+            }
+        }
+        previousAtOne = atOne;
+    }
+
+    // During a reversal the start centre can already coincide with the cutout.
+    config.seedPosition = .5f;
+    Motion reversed;
+    const WindowFrame alreadyAtHole{405, 23, 270, 94, 47, .6f};
+    reversed.begin(config, alreadyAtHole);
+    bool sawSeed = false;
+    for (int ms = 1; ms <= reversed.durationMs(); ++ms) {
+        const auto frame = reversed.sample(static_cast<float>(ms), 1.f);
+        if (!frame.triggerSeed) continue;
+        assert(frame.app.width <= (alreadyAtHole.width + config.seedWidth) * .5f);
+        sawSeed = true;
+        break;
+    }
+    assert(sawSeed);
+}
 }  // namespace
 
 int main() {
     checkReference();
     checkDisplayBlurAndCorners();
     checkHandoff();
-    std::puts("Motion passed reference landmarks, handoff geometry, reversal and slow playback");
+    checkPositionBasedPreview();
+    std::puts("Motion passed reference landmarks, position preview, handoff geometry and reversal");
 }

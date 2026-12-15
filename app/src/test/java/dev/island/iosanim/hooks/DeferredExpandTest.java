@@ -2,6 +2,8 @@ package dev.island.iosanim.hooks;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
@@ -184,20 +186,20 @@ public class DeferredExpandTest {
         var entry = h.coordinator.arm(PKG, 1.0f, false, ctrl);
         h.coordinator.onConfigResult(entry, true);
         assertTrue(h.coordinator.captureStart(PKG, ctrl, bundle));
-        assertTrue(h.coordinator.isActiveFlight(PKG));
+        assertTrue(h.coordinator.isActiveFlight(entry));
 
-        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_SEED_EMERGE, TIMING));
+        assertSame(entry, h.coordinator.acceptSeed(PKG, TIMING));
         h.drainPosted();
         assertTrue(h.dispatches.isEmpty());
         assertTrue(h.delayed.get(0).cancelled);
         assertFalse(h.delayed.get(1).cancelled);
-        assertTrue(h.coordinator.isActiveFlight(PKG));
+        assertTrue(h.coordinator.isActiveFlight(entry));
 
         assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_EXPAND_NATIVE, TIMING));
         h.drainPosted();
         assertTrue(h.delayed.get(1).cancelled);
         h.delayed.get(1).action.run();
-        assertFalse(h.coordinator.isActiveFlight(PKG));
+        assertFalse(h.coordinator.isActiveFlight(entry));
         assertEquals(List.of(new Harness.Call(ctrl, "close_app_no_anim", bundle)), h.dispatches);
     }
 
@@ -211,14 +213,14 @@ public class DeferredExpandTest {
         assertTrue(h.coordinator.captureStart(PKG, ctrl, bundle));
         assertEquals(760L, h.delayed.get(0).delayMs);
 
-        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_SEED_EMERGE, TIMING));
+        assertSame(entry, h.coordinator.acceptSeed(PKG, TIMING));
         assertEquals(329L, h.delayed.get(1).delayMs);
         assertTrue(h.delayed.get(0).cancelled);
         h.delayed.get(0).action.run();
         assertTrue(h.dispatches.isEmpty());
 
         // Duplicate seeds cannot extend the same flight's deadline.
-        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_SEED_EMERGE, TIMING));
+        assertNull(h.coordinator.acceptSeed(PKG, TIMING));
         assertEquals(2, h.delayed.size());
         h.fireDelayed();
         assertFalse(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_EXPAND_NATIVE, TIMING));
@@ -233,7 +235,7 @@ public class DeferredExpandTest {
         Object bundle = new Object();
         var entry = h.coordinator.arm(PKG, 2f, false, ctrl);
         h.coordinator.onConfigResult(entry, true);
-        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_SEED_EMERGE, TIMING));
+        assertSame(entry, h.coordinator.acceptSeed(PKG, TIMING));
         h.fireDelayed();
         assertTrue(h.dispatches.isEmpty());
         assertTrue(h.coordinator.captureStart(PKG, ctrl, bundle));
@@ -241,7 +243,7 @@ public class DeferredExpandTest {
 
         entry = h.coordinator.arm(PKG, 2f, false, ctrl);
         h.coordinator.onConfigResult(entry, true);
-        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_SEED_EMERGE, TIMING));
+        assertSame(entry, h.coordinator.acceptSeed(PKG, TIMING));
         assertTrue(h.coordinator.captureStart(PKG, ctrl, bundle));
         assertEquals(2, h.delayed.size());
         h.coordinator.onInterrupt(PKG);
@@ -259,7 +261,7 @@ public class DeferredExpandTest {
         var entry = h.coordinator.arm(PKG, 2f, false, ctrl, 300);
         h.coordinator.onConfigResult(entry, true);
         assertTrue(h.coordinator.captureStart(PKG, ctrl, start));
-        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_SEED_EMERGE, TIMING));
+        assertSame(entry, h.coordinator.acceptSeed(PKG, TIMING));
         assertEquals(629L, h.delayed.get(1).delayMs);
 
         assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_EXPAND_NATIVE, TIMING));
@@ -281,11 +283,122 @@ public class DeferredExpandTest {
         var entry = h.coordinator.arm(PKG, 2f, false, ctrl, -600);
         h.coordinator.onConfigResult(entry, true);
         assertTrue(h.coordinator.captureStart(PKG, ctrl, start));
-        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_SEED_EMERGE, TIMING));
+        assertSame(entry, h.coordinator.acceptSeed(PKG, TIMING));
         assertEquals(329L, h.delayed.get(1).delayMs);
         assertTrue(h.dispatches.isEmpty());
         assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_EXPAND_NATIVE, TIMING));
         h.drainPosted();
         assertEquals(List.of(new Harness.Call(ctrl, "close_app_no_anim", start)), h.dispatches);
+    }
+
+    @Test
+    public void aQueuedPreviewCannotAttachToTheNextFlightOfTheSameApp() {
+        Harness h = new Harness();
+        var first = h.coordinator.arm(PKG, 1f, false, new Object());
+        h.coordinator.onConfigResult(first, true);
+        assertSame(first, h.coordinator.acceptSeed(PKG, TIMING));
+        h.coordinator.onInterrupt(PKG);
+        var next = h.coordinator.arm(PKG, 1f, false, new Object());
+        h.coordinator.onConfigResult(next, true);
+        assertSame(next, h.coordinator.acceptSeed(PKG, TIMING));
+        assertFalse(h.coordinator.isActiveFlight(first));
+        assertTrue(h.coordinator.isActiveFlight(next));
+    }
+
+    @Test
+    public void chosenPositionStartsTheRealIslandAndAbsorptionOnlyReleasesHome() {
+        Harness h = new Harness();
+        Object ctrl = new Object();
+        Object start = new Object();
+        List<String> completions = new ArrayList<>();
+        var entry = h.coordinator.arm(PKG, 2f, false, ctrl);
+        h.coordinator.onConfigResult(entry, true, 10);
+        assertTrue(h.coordinator.captureStart(PKG, ctrl, start));
+        assertSame(entry, h.coordinator.acceptSeed(PKG, TIMING, true));
+        assertNull(h.coordinator.acceptSeed(PKG, TIMING, true));
+        h.drainPosted();
+
+        assertEquals(List.of(new Harness.Call(ctrl, "close_app_no_anim", start)), h.dispatches);
+        assertTrue(h.timings.get(0).early());
+        assertTrue(h.coordinator.isActiveFlight(entry));
+        assertFalse(h.coordinator.deferHomeCompletion(PKG, 0, () -> completions.add("wrong user")));
+        assertTrue(h.coordinator.deferHomeCompletion(PKG, 10, () -> completions.add("released")));
+        assertTrue(h.coordinator.deferHomeCompletion(PKG, 10, () -> completions.add("duplicate")));
+        assertTrue(completions.isEmpty());
+
+        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_EXPAND_NATIVE, TIMING));
+        h.drainPosted();
+        h.fireDelayed();
+        assertEquals(List.of("released"), completions);
+        assertEquals(1, h.dispatches.size());
+    }
+
+    @Test
+    public void earlyTriggerDelayRunsFromTheChosenPositionEvenIfHomeEndsFirst() {
+        Harness h = new Harness();
+        Object ctrl = new Object();
+        Object start = new Object();
+        Object end = new Object();
+        var entry = h.coordinator.arm(PKG, 2f, false, ctrl, 300);
+        h.coordinator.onConfigResult(entry, true);
+        assertTrue(h.coordinator.captureStart(PKG, ctrl, start));
+        assertSame(entry, h.coordinator.acceptSeed(PKG, TIMING, true));
+        assertEquals(300L, h.delayed.get(2).delayMs);
+        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_EXPAND_NATIVE, TIMING));
+        assertTrue(h.coordinator.onCloseEnd(PKG, end));
+        h.drainPosted();
+        assertTrue(h.dispatches.isEmpty());
+
+        h.delayed.get(2).action.run();
+        assertEquals(List.of(new Harness.Call(ctrl, "close_app_no_anim", start),
+                new Harness.Call(ctrl, "close_app_end", end)), h.dispatches);
+        assertTrue(h.timings.get(0).early());
+        assertFalse(h.coordinator.isActiveFlight(entry));
+    }
+
+    @Test
+    public void reopeningCancelsAnEarlyStartAndDropsAQueuedHomeCompletion() {
+        Harness h = new Harness();
+        Object ctrl = new Object();
+        Object start = new Object();
+        List<String> completions = new ArrayList<>();
+        var entry = h.coordinator.arm(PKG, 2f, false, ctrl);
+        h.coordinator.onConfigResult(entry, true);
+        assertSame(entry, h.coordinator.acceptSeed(PKG, TIMING, true));
+        h.coordinator.onInterrupt(PKG);
+        h.drainPosted();
+        assertTrue(h.dispatches.isEmpty());
+
+        entry = h.coordinator.arm(PKG, 2f, false, ctrl);
+        h.coordinator.onConfigResult(entry, true);
+        assertSame(entry, h.coordinator.acceptSeed(PKG, TIMING, true));
+        h.drainPosted();
+        assertTrue(h.dispatches.isEmpty());
+        assertTrue(h.coordinator.captureStart(PKG, ctrl, start));
+        h.drainPosted();
+        assertTrue(h.coordinator.deferHomeCompletion(PKG, 0, () -> completions.add("stale")));
+        assertTrue(h.coordinator.onSignal(PKG, DeferredExpandCoordinator.MODE_EXPAND_NATIVE, TIMING));
+        h.coordinator.onRequestClosePosition(PKG);
+        h.drainPosted();
+        assertEquals(1, h.dispatches.size());
+        assertTrue(completions.isEmpty());
+    }
+
+    @Test
+    public void earlyStartWithoutAbsorbSignalStillReleasesHomeOnce() {
+        Harness h = new Harness();
+        Object ctrl = new Object();
+        List<String> completions = new ArrayList<>();
+        var entry = h.coordinator.arm(PKG, 2f, false, ctrl);
+        h.coordinator.onConfigResult(entry, true);
+        assertTrue(h.coordinator.captureStart(PKG, ctrl, new Object()));
+        assertSame(entry, h.coordinator.acceptSeed(PKG, TIMING, true));
+        h.drainPosted();
+        assertTrue(h.coordinator.deferHomeCompletion(PKG, 0, () -> completions.add("released")));
+        h.fireDelayed();
+        h.drainPosted();
+        assertEquals(List.of("released"), completions);
+        assertEquals(1, h.dispatches.size());
+        assertFalse(h.coordinator.isActiveFlight(entry));
     }
 }

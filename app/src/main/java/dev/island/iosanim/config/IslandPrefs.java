@@ -25,9 +25,12 @@ public final class IslandPrefs {
     public static final String KEY_ISLAND_HORIZONTAL_FOLLOW = "island_horizontal_follow";
     public static final boolean DEFAULT_ISLAND_HORIZONTAL_FOLLOW = true;
     public static final String KEY_HANDOFF_OFFSET_MS = "handoff_offset_ms";
-    public static final int MIN_HANDOFF_OFFSET_MS = -600;
     public static final int MAX_HANDOFF_OFFSET_MS = 300;
     public static final int DEFAULT_HANDOFF_OFFSET_MS = 0;
+    public static final String KEY_SEED_POSITION_PERCENT = "seed_position_percent";
+    public static final int MIN_SEED_POSITION_PERCENT = 10;
+    public static final int MAX_SEED_POSITION_PERCENT = 90;
+    public static final int DEFAULT_SEED_POSITION_PERCENT = 65;
 
     public static final String KEY_INITIAL_BLUR = "initial_blur_percent";
     public static final float DEFAULT_INITIAL_BLUR = 100f;
@@ -61,10 +64,17 @@ public final class IslandPrefs {
         return scale >= 0.5f && scale <= 2f ? scale : DEFAULT_DURATION_SCALE;
     }
 
-    public static int readHandoffOffsetMs(SharedPreferences preferences) {
+    public static int readHandoffDelayMs(SharedPreferences preferences) {
         int offset = preferences == null ? DEFAULT_HANDOFF_OFFSET_MS
                 : Math.round(preferences.getFloat(KEY_HANDOFF_OFFSET_MS, DEFAULT_HANDOFF_OFFSET_MS));
-        return Math.max(MIN_HANDOFF_OFFSET_MS, Math.min(MAX_HANDOFF_OFFSET_MS, offset));
+        return Math.max(0, Math.min(MAX_HANDOFF_OFFSET_MS, offset));
+    }
+
+    public static int readSeedPositionPercent(SharedPreferences preferences) {
+        int percent = preferences == null ? DEFAULT_SEED_POSITION_PERCENT
+                : Math.round(preferences.getFloat(KEY_SEED_POSITION_PERCENT, DEFAULT_SEED_POSITION_PERCENT));
+        return percent >= MIN_SEED_POSITION_PERCENT && percent <= MAX_SEED_POSITION_PERCENT
+                ? percent : DEFAULT_SEED_POSITION_PERCENT;
     }
 
     private IslandPrefs() {
