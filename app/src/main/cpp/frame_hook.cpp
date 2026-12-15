@@ -9,6 +9,7 @@
 #include <mutex>
 
 #include "app_blur.h"
+#include "genie_renderer.h"
 #include "flight.h"
 #include "frame_resolver.h"
 #include "layer_transform.h"
@@ -318,24 +319,44 @@ void applyParams(void* transaction, uint8_t* data) {
             if (gate.elementLayerId >= 0 && layer.id == gate.elementLayerId) {
                 retainElementSurface(layer.surface, layer.id, gate.generation);
             }
-            if (resolveOutput(gate, reinterpret_cast<uintptr_t>(transaction), layer, output) &&
-                !output.preserveAppTransform &&
+            const bool resolved =
+                    resolveOutput(gate, reinterpret_cast<uintptr_t>(transaction), layer, output);
+            if (resolved && output.preserveAppTransform && gate.cardTilt &&
+                layer.id == gate.appLayerId) {
+                startGenieCapture(gate.generation, layer.surface, layer.sourceWidth,
+                                  layer.sourceHeight, gate.screenWidth, gate.screenHeight);
+            }
+            if (resolved && !output.preserveAppTransform &&
                 activeFlight(&current) && current.generation == gate.generation &&
                 (layer.id == current.appLayerId || layer.id == current.elementLayerId)) {
                 const bool app = layer.id == current.appLayerId;
                 if (!app) {
                     retainElementSurface(layer.surface, layer.id, current.generation);
                     writeLayer(transaction, data, layer, output.element, current.nativeAlpha);
-                } else if (writeLayer(transaction, data, layer, output.app, current.nativeAlpha) &&
-                           layer.matrix) {
+                } else {
                     const float alpha = current.nativeAlpha ? layer.native.alpha : output.app.alpha;
-                    setAppBlur(transaction, layer.surface, layer.id,
-                               alpha > 0.f ? output.blurRadius : 0, current.generation,
-                               output.displayBlurRadius, layer.sourceWidth, layer.sourceHeight);
-                    if (alpha > 0.f && (output.element.alpha > 0.f || current.nativeAlpha) &&
-                        current.elementLayerId >= 0) {
-                        placeAppBehindElement(transaction, layer.surface, current.elementLayerId,
-                                              current.generation);
+                    bool renderedGenie = false;
+                    if (current.cardTilt && output.genie.active && alpha > 0.f && layer.matrix) {
+                        renderedGenie = renderGenieOverlay(
+                                transaction, current.generation, layer.surface, output.app,
+                                output.genie, layer.sourceWidth, layer.sourceHeight,
+                                current.screenWidth, current.screenHeight);
+                    } else {
+                        clearGenieOverlay(transaction, current.generation);
+                    }
+                    WindowFrame appFrame = output.app;
+                    const bool appNativeAlpha = current.nativeAlpha && !renderedGenie;
+                    if (renderedGenie) appFrame.alpha = 0.f;
+                    if (writeLayer(transaction, data, layer, appFrame, appNativeAlpha) &&
+                        layer.matrix) {
+                        setAppBlur(transaction, layer.surface, layer.id,
+                                   alpha > 0.f ? output.blurRadius : 0, current.generation,
+                                   output.displayBlurRadius, layer.sourceWidth, layer.sourceHeight);
+                        if (alpha > 0.f && (output.element.alpha > 0.f || current.nativeAlpha) &&
+                            current.elementLayerId >= 0) {
+                            placeAppBehindElement(transaction, layer.surface,
+                                                  current.elementLayerId, current.generation);
+                        }
                     }
                 }
             }

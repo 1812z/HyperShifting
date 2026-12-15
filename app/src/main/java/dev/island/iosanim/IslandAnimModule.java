@@ -3,8 +3,12 @@ package dev.island.iosanim;
 import android.content.SharedPreferences;
 import android.util.Log;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
+import dev.island.iosanim.anim.RateCurve;
 import dev.island.iosanim.config.IslandPrefs;
 import dev.island.iosanim.hooks.SystemUiIslandRuntime;
 import io.github.libxposed.api.XposedInterface;
@@ -16,10 +20,22 @@ public final class IslandAnimModule extends XposedModule {
 
     public static final String TAG = "IslandAnim";
     public static final String SYSTEM_UI = "com.android.systemui";
+    private static final String HOME_MIUI = "com.miui.home";
+    private static final String HOME_GLOBAL = "com.mi.android.globallauncher";
 
     private volatile boolean systemUiProcess;
     private volatile ClassLoader systemUiLoader;
     private SystemUiIslandRuntime runtime;
+    private volatile File homeRateCacheFile;
+    private SharedPreferences homePrefs;
+    private final SharedPreferences.OnSharedPreferenceChangeListener homePrefListener =
+            (prefs, key) -> {
+                if (key == null || IslandPrefs.KEY_RATE_CURVE.equals(key)
+                        || IslandPrefs.KEY_RATE_PRESET.equals(key)
+                        || IslandPrefs.KEY_DURATION_SCALE.equals(key)) {
+                    writeHomeRateCache(prefs);
+                }
+            };
 
     private final SystemUiIslandRuntime.Host host = new SystemUiIslandRuntime.Host() {
         @Override
@@ -74,8 +90,12 @@ public final class IslandAnimModule extends XposedModule {
     public void onPackageReady(XposedModuleInterface.PackageReadyParam param) {
         super.onPackageReady(param);
         // AppComponentFactory can replace the initial loader on some ROMs.
-        if (systemUiProcess && SYSTEM_UI.equals(param.getPackageName())) {
+        String pkg = param.getPackageName();
+        if (systemUiProcess && SYSTEM_UI.equals(pkg)) {
             install(param.getClassLoader(), "package ready");
+        } else if (HOME_MIUI.equals(pkg) || HOME_GLOBAL.equals(pkg)) {
+            setupHomeRateCache(param);
+            dev.island.iosanim.hooks.HomeGenieHost.install(this);
         }
     }
 
@@ -112,6 +132,60 @@ public final class IslandAnimModule extends XposedModule {
         if (systemUiProcess && removed == oldHandles.size()) {
             if (loader == null) loader = Thread.currentThread().getContextClassLoader();
             install(loader, "hot reload");
+        }
+    }
+
+    private synchronized void setupHomeRateCache(XposedModuleInterface.PackageReadyParam param) {
+        if (homeRateCacheFile == null && param.getApplicationInfo() != null
+                && param.getApplicationInfo().dataDir != null) {
+            homeRateCacheFile = new File(param.getApplicationInfo().dataDir,
+                    "cache/.island_rate_curve");
+        }
+        try {
+            if (homePrefs == null) {
+                homePrefs = getRemotePreferences(IslandPrefs.GROUP);
+                if (homePrefs != null) {
+                    homePrefs.registerOnSharedPreferenceChangeListener(homePrefListener);
+                }
+            }
+            writeHomeRateCache(homePrefs);
+        } catch (Throwable error) {
+            log(Log.WARN, TAG, "Home rate cache init failed", error);
+        }
+    }
+
+    private void writeHomeRateCache(SharedPreferences prefs) {
+        File target = homeRateCacheFile;
+        if (target == null || prefs == null) return;
+        try {
+            File dir = target.getParentFile();
+            if (dir != null && !dir.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                dir.mkdirs();
+            }
+            RateCurve curve = RateCurve.fromPreferences(prefs);
+            int[] samples = curve.toFixedPointSamples();
+            float duration = prefs.getFloat(IslandPrefs.KEY_DURATION_SCALE,
+                    IslandPrefs.DEFAULT_DURATION_SCALE);
+            if (!Float.isFinite(duration) || duration < 0.5f || duration > 2.0f) {
+                duration = IslandPrefs.DEFAULT_DURATION_SCALE;
+            }
+            int durationMilli = Math.round(duration * 1000f);
+            String payload = "ISLAND_RATE_V2 " + (curve.isLinear() ? 0 : 1) + " " + durationMilli
+                    + " " + RateCurve.formatSampleTable(samples) + "\n";
+            File tmp = new File(dir, ".island_rate_curve.tmp");
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(payload.getBytes(StandardCharsets.US_ASCII));
+            }
+            if (!tmp.renameTo(target)) {
+                try (FileOutputStream out = new FileOutputStream(target)) {
+                    out.write(payload.getBytes(StandardCharsets.US_ASCII));
+                }
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
+        } catch (Throwable error) {
+            log(Log.WARN, TAG, "Home rate cache write failed", error);
         }
     }
 

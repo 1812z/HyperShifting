@@ -16,9 +16,17 @@ public final class IslandPrefs {
     public static final int PROFILE_NATIVE = 2;
     public static final int DEFAULT_PROFILE = PROFILE_TABLE;
 
-    /** Multiplies the iOS duration (ms) so the user can trade fidelity for snappiness. */
+    /** Multiplies the app-card flight duration (ms). */
     public static final String KEY_DURATION_SCALE = "duration_scale";
     public static final float DEFAULT_DURATION_SCALE = 1.0f;
+
+    /** Multiplies the single-island emergence & Q-bounce duration (ms). */
+    public static final String KEY_SINGLE_APPEAR_DURATION_SCALE = "single_appear_duration_scale";
+    public static final float DEFAULT_SINGLE_APPEAR_DURATION_SCALE = 1.0f;
+
+    /** Multiplies the two-island metaball split & impact bounce duration (ms). */
+    public static final String KEY_SPLIT_DURATION_SCALE = "split_duration_scale";
+    public static final float DEFAULT_SPLIT_DURATION_SCALE = 1.0f;
 
     public static final String KEY_INITIAL_BLUR = "initial_blur_percent";
     public static final float DEFAULT_INITIAL_BLUR = 100f;
@@ -48,6 +56,12 @@ public final class IslandPrefs {
 
     public static final String KEY_CARD_TILT = "card_tilt";
     public static final boolean DEFAULT_CARD_TILT = true;
+
+    public static final String KEY_RATE_PRESET = "rate_preset";
+    public static final int DEFAULT_RATE_PRESET = 0;
+
+    public static final String KEY_RATE_CURVE = "rate_curve";
+    public static final String DEFAULT_RATE_CURVE = "0.0000,0.0000;1.0000,1.0000";
 
     private IslandPrefs() {
     }

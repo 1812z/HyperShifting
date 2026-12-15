@@ -1,15 +1,19 @@
 package dev.island.iosanim.ui;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.os.Bundle;
+import android.text.InputType;
 import android.util.TypedValue;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
+import android.widget.Button;
 import android.widget.CheckBox;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -17,12 +21,14 @@ import android.widget.Spinner;
 import android.widget.TextView;
 
 import java.util.Collections;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Consumer;
 
 import dev.island.iosanim.ModuleApplication;
 import dev.island.iosanim.anim.IosProfile;
+import dev.island.iosanim.anim.RateCurve;
 import dev.island.iosanim.config.IslandPrefs;
 import io.github.libxposed.service.XposedService;
 
@@ -36,7 +42,17 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
     private TextView status;
     private XposedService boundService;
     private SharedPreferences preferences;
-    private final Map<String, Consumer<Object>> controls = new HashMap<>();
+    private float baseDurationMs = 333f;
+    private CurveEditorView curveEditor;
+    private Spinner presetSpinner;
+    private int presetSelection = RateCurve.PRESET_DEFAULT;
+    private boolean updatingCurveUi;
+    private TextView curveDetail;
+    private Button addPointBtn;
+    private Button removePointBtn;
+    private Button editPointBtn;
+    private Button resetCurveBtn;
+    private final Map<String, Consumer<Object>> controls = new LinkedHashMap<>();
     private final SharedPreferences.OnSharedPreferenceChangeListener listener = (source, key) ->
             runOnUiThread(() -> {
                 if (source == preferences) refresh(key);
@@ -60,12 +76,17 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
         root.addView(status);
 
         IosProfile profile = IosProfile.load();
+        baseDurationMs = profile.durationMs;
         addHeader("上岛动画");
         addCheck("启用模块", IslandPrefs.KEY_ENABLED, IslandPrefs.DEFAULT_ENABLED);
         addChoice("曲线来源", IslandPrefs.KEY_PROFILE, IslandPrefs.DEFAULT_PROFILE,
                 new String[]{"iOS 实测曲线", "iOS 弹簧拟合", "HyperOS 原生"});
-        addSlider("时长倍率", IslandPrefs.KEY_DURATION_SCALE, IslandPrefs.DEFAULT_DURATION_SCALE,
+        addSlider("卡片上岛时长", IslandPrefs.KEY_DURATION_SCALE, IslandPrefs.DEFAULT_DURATION_SCALE,
                 0.5f, 2.0f, 0.05f, "×");
+        addSlider("单岛弹出时长", IslandPrefs.KEY_SINGLE_APPEAR_DURATION_SCALE,
+                IslandPrefs.DEFAULT_SINGLE_APPEAR_DURATION_SCALE, 0.5f, 2.0f, 0.05f, "×");
+        addSlider("融球动效时长", IslandPrefs.KEY_SPLIT_DURATION_SCALE,
+                IslandPrefs.DEFAULT_SPLIT_DURATION_SCALE, 0.5f, 2.0f, 0.05f, "×");
         addSlider("初始模糊度", IslandPrefs.KEY_INITIAL_BLUR, IslandPrefs.DEFAULT_INITIAL_BLUR,
                 0f, IslandPrefs.MAX_INITIAL_BLUR, 5f, "%");
         addChoice("收拢目标", IslandPrefs.KEY_TARGET_MODE, IslandPrefs.DEFAULT_TARGET_MODE,
@@ -76,6 +97,7 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
                 new String[]{"iOS（收拢末段再淡出）", "HyperOS 原生"});
         addCheck("卡片倾斜效果（类神奇效果）", IslandPrefs.KEY_CARD_TILT, IslandPrefs.DEFAULT_CARD_TILT);
         addCheck("输出调试日志", IslandPrefs.KEY_LOGGING, IslandPrefs.DEFAULT_LOGGING);
+        addRateCurveEditor();
 
         ModuleApplication.addListener(this);
     }
@@ -116,7 +138,17 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
         for (int i = 0; i < root.getChildCount(); i++) {
             View child = root.getChildAt(i);
             if (child != status) {
-                child.setEnabled(preferences != null);
+                setViewTreeEnabled(child, preferences != null);
+            }
+        }
+        updateCurveButtons();
+    }
+
+    private static void setViewTreeEnabled(View view, boolean enabled) {
+        view.setEnabled(enabled);
+        if (view instanceof ViewGroup group && !(view instanceof Spinner)) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                setViewTreeEnabled(group.getChildAt(i), enabled);
             }
         }
     }
@@ -205,6 +237,10 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
             float current = value instanceof Float saved && saved >= min && saved <= max ? saved : fallback;
             bar.setProgress(Math.round((current - min) / step));
             title.setText(text + " " + trim(current) + " " + unit);
+            if (IslandPrefs.KEY_DURATION_SCALE.equals(key) && curveEditor != null) {
+                curveEditor.setDurationMs(baseDurationMs * current);
+                updateCurveDetail(curveEditor.getCurve(), curveEditor.getSelectedIndex());
+            }
         });
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             private boolean tracking;
@@ -216,6 +252,10 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
                 if (!fromUser) return;
                 float current = min + progress * step;
                 title.setText(text + " " + trim(current) + " " + unit);
+                if (IslandPrefs.KEY_DURATION_SCALE.equals(key) && curveEditor != null) {
+                    curveEditor.setDurationMs(baseDurationMs * current);
+                    updateCurveDetail(curveEditor.getCurve(), curveEditor.getSelectedIndex());
+                }
                 // Keyboard and accessibility changes have no touch tracking callbacks.
                 if (!tracking && canEdit()) preferences.edit().putFloat(key, current).apply();
             }
@@ -239,6 +279,252 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
             }
         });
         root.addView(bar);
+    }
+
+    private void addRateCurveEditor() {
+        addHeader("动画速率曲线");
+        label("速率预设");
+        presetSpinner = new Spinner(this);
+        ArrayAdapter<String> presetAdapter = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_dropdown_item, RateCurve.PRESET_NAMES);
+        presetSpinner.setAdapter(presetAdapter);
+        root.addView(presetSpinner);
+
+        curveEditor = new CurveEditorView(this);
+        curveEditor.setDurationMs(baseDurationMs);
+        LinearLayout.LayoutParams editorLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(268));
+        editorLp.topMargin = dp(10);
+        editorLp.bottomMargin = dp(6);
+        root.addView(curveEditor, editorLp);
+
+        curveDetail = new TextView(this);
+        curveDetail.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        curveDetail.setTextColor(Color.GRAY);
+        curveDetail.setPadding(0, dp(2), 0, dp(8));
+        root.addView(curveDetail);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        addPointBtn = actionButton("+ 加点", view -> {
+            if (canEdit()) curveEditor.addMidpoint();
+        });
+        removePointBtn = actionButton("- 删点", view -> {
+            if (canEdit()) curveEditor.removeSelectedPoint();
+        });
+        editPointBtn = actionButton("精确数值", view -> {
+            if (canEdit()) showExactPointDialog();
+        });
+        resetCurveBtn = actionButton("恢复默认", view -> {
+            if (!canEdit()) return;
+            RateCurve def = RateCurve.preset(RateCurve.PRESET_DEFAULT);
+            applyPresetChoice(RateCurve.PRESET_DEFAULT, def, true);
+        });
+        for (Button btn : new Button[]{addPointBtn, removePointBtn, editPointBtn, resetCurveBtn}) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.leftMargin = dp(2);
+            lp.rightMargin = dp(2);
+            actions.addView(btn, lp);
+        }
+        root.addView(actions);
+
+        presetSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                if (updatingCurveUi || !canEdit() || pos == presetSelection
+                        || pos != parent.getSelectedItemPosition()) {
+                    return;
+                }
+                if (pos < RateCurve.PRESET_CUSTOM) {
+                    applyPresetChoice(pos, RateCurve.preset(pos), true);
+                } else {
+                    presetSelection = RateCurve.PRESET_CUSTOM;
+                    preferences.edit().putInt(IslandPrefs.KEY_RATE_PRESET, pos).apply();
+                }
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
+
+        curveEditor.setListener(new CurveEditorView.Listener() {
+            @Override
+            public void onSelectionChanged(RateCurve curve, int selectedIndex) {
+                updateCurveDetail(curve, selectedIndex);
+                updateCurveButtons();
+            }
+
+            @Override
+            public void onCurveChanging(RateCurve curve, int selectedIndex) {
+                updateCurveDetail(curve, selectedIndex);
+                updateCurveButtons();
+            }
+
+            @Override
+            public void onCurveCommitted(RateCurve curve, int selectedIndex) {
+                int nextPreset = curve.isLinear() ? RateCurve.PRESET_DEFAULT
+                        : RateCurve.PRESET_CUSTOM;
+                applyPresetChoice(nextPreset, curve, false);
+                updateCurveDetail(curve, selectedIndex);
+                updateCurveButtons();
+            }
+        });
+
+        controls.put(IslandPrefs.KEY_RATE_PRESET, value -> {
+            int p = value instanceof Integer idx && idx >= 0
+                    && idx <= RateCurve.PRESET_CUSTOM ? idx : IslandPrefs.DEFAULT_RATE_PRESET;
+            updatingCurveUi = true;
+            presetSelection = p;
+            presetSpinner.setSelection(p);
+            updatingCurveUi = false;
+        });
+
+        controls.put(IslandPrefs.KEY_RATE_CURVE, value -> {
+            RateCurve parsed = value instanceof String s ? RateCurve.parse(s) : null;
+            if (parsed == null) {
+                parsed = RateCurve.preset(presetSelection);
+            }
+            updatingCurveUi = true;
+            curveEditor.setCurve(parsed);
+            updatingCurveUi = false;
+            updateCurveDetail(curveEditor.getCurve(), curveEditor.getSelectedIndex());
+            updateCurveButtons();
+        });
+    }
+
+    private Button actionButton(String text, View.OnClickListener onClick) {
+        Button button = new Button(this);
+        button.setText(text);
+        button.setAllCaps(false);
+        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        button.setOnClickListener(onClick);
+        return button;
+    }
+
+    private void applyPresetChoice(int presetIndex, RateCurve curve, boolean updateEditor) {
+        updatingCurveUi = true;
+        presetSelection = presetIndex;
+        presetSpinner.setSelection(presetIndex);
+        if (updateEditor) {
+            curveEditor.setCurve(curve);
+        }
+        updatingCurveUi = false;
+        if (canEdit()) {
+            preferences.edit()
+                    .putInt(IslandPrefs.KEY_RATE_PRESET, presetIndex)
+                    .putString(IslandPrefs.KEY_RATE_CURVE, curve.serialize())
+                    .apply();
+        }
+        updateCurveDetail(curveEditor.getCurve(), curveEditor.getSelectedIndex());
+        updateCurveButtons();
+    }
+
+    private void updateCurveDetail(RateCurve curve, int selectedIndex) {
+        if (curveDetail == null || curve == null) return;
+        float totalSec = curveEditor.getDurationMs() / 1000f;
+        if (selectedIndex > 0 && selectedIndex < curve.pointCount() - 1) {
+            float x = curve.pointX(selectedIndex);
+            float y = curve.pointY(selectedIndex);
+            curveDetail.setText(String.format(Locale.US,
+                    "点#%d：第 %.3fs (%.0f%%) → 进度 %.2f | 共 %d 点（点击精确数值可微调）",
+                    selectedIndex, x * totalSec, x * 100f, y, curve.pointCount()));
+        } else {
+            curveDetail.setText(String.format(Locale.US,
+                    "当前总时长 %.2fs · 拖动已有控制点或点击空白处添加点（共 %d/%d 点）",
+                    totalSec, curve.pointCount(), RateCurve.MAX_POINTS));
+        }
+    }
+
+    private void updateCurveButtons() {
+        boolean editable = canEdit();
+        if (curveEditor == null || addPointBtn == null) return;
+        RateCurve curve = curveEditor.getCurve();
+        int sel = curveEditor.getSelectedIndex();
+        addPointBtn.setEnabled(editable && curve.pointCount() < RateCurve.MAX_POINTS);
+        removePointBtn.setEnabled(editable && sel > 0 && sel < curve.pointCount() - 1
+                && curve.pointCount() > 2);
+        editPointBtn.setEnabled(editable);
+        resetCurveBtn.setEnabled(editable);
+    }
+
+    private void showExactPointDialog() {
+        if (!canEdit()) return;
+        RateCurve curve = curveEditor.getCurve();
+        int sel = curveEditor.getSelectedIndex();
+        boolean editingExisting = sel > 0 && sel < curve.pointCount() - 1;
+        float totalSec = Math.max(0.05f, curveEditor.getDurationMs() / 1000f);
+        float initX = editingExisting ? curve.pointX(sel) : 0.30f;
+        float initY = editingExisting ? curve.pointY(sel) : 0.20f;
+
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(18);
+        form.setPadding(pad, dp(10), pad, 0);
+
+        float minX = editingExisting ? Math.max(RateCurve.MIN_GAP, curve.pointX(sel - 1) + RateCurve.MIN_GAP)
+                : RateCurve.MIN_GAP;
+        float maxX = editingExisting ? Math.min(1f - RateCurve.MIN_GAP, curve.pointX(sel + 1) - RateCurve.MIN_GAP)
+                : (1f - RateCurve.MIN_GAP);
+
+        EditText timeInput = new EditText(this);
+        timeInput.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        timeInput.setHint(String.format(Locale.US, "时间(秒), 例如 0.10 (范围 %.2f~%.2f)",
+                minX * totalSec, maxX * totalSec));
+        timeInput.setText(String.format(Locale.US, "%.3f", initX * totalSec));
+
+        EditText progInput = new EditText(this);
+        progInput.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        progInput.setHint("进度(0.00 ~ 1.00), 例如 0.20");
+        progInput.setText(String.format(Locale.US, "%.2f", initY));
+
+        TextView timeLabel = new TextView(this);
+        timeLabel.setText(String.format(Locale.US, "时间（秒，当前总时长 %.2fs）", totalSec));
+        TextView progLabel = new TextView(this);
+        progLabel.setText("目标进度（0 ~ 1）");
+        progLabel.setPadding(0, dp(10), 0, 0);
+
+        form.addView(timeLabel);
+        form.addView(timeInput);
+        form.addView(progLabel);
+        form.addView(progInput);
+
+        String title = editingExisting ? ("修改控制点 #" + sel) : "添加/设置控制点";
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(form)
+                .setPositiveButton("确定", (dialog, which) -> {
+                    try {
+                        float sec = Float.parseFloat(timeInput.getText().toString().trim());
+                        float prog = Float.parseFloat(progInput.getText().toString().trim());
+                        if (!Float.isFinite(sec) || !Float.isFinite(prog)) return;
+                        float normX = sec / totalSec;
+                        float normY = Math.max(0f, Math.min(1f, prog));
+                        if (editingExisting) {
+                            curveEditor.updateSelectedPoint(normX, normY);
+                        } else if (curve.pointCount() < RateCurve.MAX_POINTS) {
+                            RateCurve added = curve.withPointAdded(normX, normY);
+                            if (added != curve) {
+                                curveEditor.setCurve(added);
+                                int best = 1;
+                                float bestDist = Float.MAX_VALUE;
+                                for (int i = 1; i < added.pointCount() - 1; i++) {
+                                    float d = Math.abs(added.pointX(i) - normX);
+                                    if (d < bestDist) {
+                                        bestDist = d;
+                                        best = i;
+                                    }
+                                }
+                                curveEditor.selectPoint(best);
+                                applyPresetChoice(RateCurve.PRESET_CUSTOM, added, false);
+                            }
+                        }
+                    } catch (NumberFormatException ignored) {
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private static String trim(float value) {

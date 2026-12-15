@@ -217,6 +217,7 @@ void checkCardTiltToggle() {
 
     float maxRightSkew = 0.f, minRightRot = 0.f;
     float minLeftSkew = 0.f, maxLeftRot = 0.f;
+    float maxRightTaper = 0.f, maxRightSweep = 0.f, maxLeftSweep = 0.f;
     const float dur = rightTilt.durationMs();
     for (int i = 1; i < 40; ++i) {
         const float ms = dur * i / 40.f;
@@ -229,9 +230,23 @@ void checkCardTiltToggle() {
         minRightRot = std::min(minRightRot, rf.app.rotationDeg);
         minLeftSkew = std::min(minLeftSkew, lf.app.skewX);
         maxLeftRot = std::max(maxLeftRot, lf.app.rotationDeg);
+        if (i >= 6 && i <= 26) {
+            assert(rf.genie.active && lf.genie.active);
+            assert(rf.genie.topWidth < rf.genie.botWidth);
+            assert(lf.genie.topWidth < lf.genie.botWidth);
+            assert(rf.genie.topCenterX < rf.genie.botCenterX);
+            assert(lf.genie.topCenterX > lf.genie.botCenterX);
+            maxRightTaper = std::max(maxRightTaper, rf.genie.botWidth / rf.genie.topWidth);
+            maxRightSweep = std::max(maxRightSweep, rf.genie.botCenterX - rf.genie.topCenterX);
+            maxLeftSweep = std::max(maxLeftSweep, lf.genie.topCenterX - lf.genie.botCenterX);
+        }
+        if (i >= 24 && rf.genie.active) {
+            assert(rf.genie.topWidth <= onConfig.seedWidth + .5f);
+        }
     }
     assert(maxRightSkew > .20f && minRightRot < -4.f);
     assert(minLeftSkew < -.20f && maxLeftRot > 4.f);
+    assert(maxRightTaper > 1.35f && maxRightSweep > 120.f && maxLeftSweep > 120.f);
     const auto settledRight = rightTilt.sample(dur - 1.f, 1);
     assert(std::abs(settledRight.app.skewX) < .01f &&
            std::abs(settledRight.app.rotationDeg) < .1f &&
@@ -242,8 +257,40 @@ void checkCardTiltToggle() {
     disabledTilt.begin(offConfig, rightStart);
     for (int i = 0; i <= 40; ++i) {
         const auto frame = disabledTilt.sample(dur * i / 40.f, 1);
-        assert(frame.app.skewX == 0.f && frame.app.rotationDeg == 0.f);
+        assert(frame.app.skewX == 0.f && frame.app.rotationDeg == 0.f && !frame.genie.active);
     }
+}
+
+void checkCustomRateCurve() {
+    MotionConfig baselineCfg{1220, 2656, {363, 29, 441, 106}, 441, 106, 610, 82, 74, 74,
+                             1.f, false, false, true, 1.f, true};
+    MotionConfig customCfg = baselineCfg;
+    customCfg.customRate = true;
+    // Map normalized linear time t=0.50 to progress=0.25 (slower first half, faster finish).
+    for (int i = 0; i <= 40; ++i) {
+        const float t = i / 40.f;
+        customCfg.rateSamples[i] = t <= .5f ? t * .5f : .25f + (t - .5f) * 1.5f;
+    }
+
+    const WindowFrame full{0, 0, 1220, 2656, 108, 1};
+    Motion baseMotion, customMotion;
+    baseMotion.begin(baselineCfg, full);
+    customMotion.begin(customCfg, full);
+
+    const float dur = customMotion.durationMs();
+    assert(std::abs(dur - baseMotion.durationMs()) < 1e-3f);
+    // At t=0.50*dur, customMotion matches baseline at t=0.25*dur.
+    const auto baseAtQuarter = baseMotion.sample(dur * .25f, 1);
+    const auto customAtHalf = customMotion.sample(dur * .50f, 1);
+    assert(std::abs(customAtHalf.app.left - baseAtQuarter.app.left) < 1e-2f);
+    assert(std::abs(customAtHalf.app.top - baseAtQuarter.app.top) < 1e-2f);
+    assert(std::abs(customAtHalf.app.width - baseAtQuarter.app.width) < 1e-2f);
+    assert(std::abs(customAtHalf.app.height - baseAtQuarter.app.height) < 1e-2f);
+    assert(customAtHalf.seedOverlapMs < baseAtQuarter.seedOverlapMs);
+    // At end, custom curve completes at target exactly like baseline.
+    const auto customEnd = customMotion.sample(dur, 1);
+    assert(customEnd.triggerExpand);
+    assert(customEnd.app.alpha == 0.f);
 }
 }  // namespace
 
@@ -252,5 +299,6 @@ int main() {
     checkDisplayBlurAndCorners();
     checkHandoff();
     checkCardTiltToggle();
-    std::puts("Motion passed reference landmarks, handoff geometry, tilt toggle, reversal and slow playback");
+    checkCustomRateCurve();
+    std::puts("Motion passed reference landmarks, handoff geometry, tilt toggle, custom rate curve, reversal and slow playback");
 }

@@ -79,7 +79,35 @@ float Motion::durationMs() const {
     return (1.f - phase_) * profile::kDurationMs * config_.timeScale;
 }
 
-WindowFrame Motion::appAt(float time) const {
+float Motion::rateAt(float uLinear) const {
+    const float x = unit(uLinear);
+    if (!config_.customRate) return x;
+    constexpr int kIntervals = 40;
+    const float pos = x * kIntervals;
+    const int idx = std::min(static_cast<int>(pos), kIntervals - 1);
+    const float frac = pos - idx;
+    return unit(mix(config_.rateSamples[idx], config_.rateSamples[idx + 1], frac));
+}
+
+float Motion::rateInverse(float targetU) const {
+    const float target = unit(targetU);
+    if (!config_.customRate) return target;
+    constexpr int kIntervals = 40;
+    if (target <= config_.rateSamples[0]) return 0.f;
+    for (int i = 1; i <= kIntervals; ++i) {
+        const float y1 = config_.rateSamples[i];
+        if (y1 >= target) {
+            const float y0 = config_.rateSamples[i - 1];
+            const float span = y1 - y0;
+            const float frac = span <= 1e-6f ? 0.f : (target - y0) / span;
+            return (i - 1 + frac) / kIntervals;
+        }
+    }
+    return 1.f;
+}
+
+WindowFrame Motion::appAt(float time, GenieWarp* genie) const {
+    if (genie) *genie = {};
     const auto& c = config_;
     const float t = unit(time / profile::kDurationMs);
     if (t <= phase_) return start_;
@@ -161,6 +189,28 @@ WindowFrame Motion::appAt(float time) const {
     const float handoffAlpha = mix(start_.alpha, 1.f, smooth(0.f, kHandoffFraction, u));
     const float fadeOut = 1.f - smooth(.74f, .96f, u);
     const float alpha = handoffAlpha * fadeOut;
+
+    if (genie && c.cardTilt && alpha > 0.f) {
+        const float funnel = smooth(.02f, .24f, u) * (1.f - smooth(.74f, .96f, u));
+        const float genieTopCX = mix(startCenter, c.holeX, smooth(0.f, .44f, u));
+        const float genieBotCX = mix(startCenter, c.holeX, smooth(.18f, .86f, u));
+        const float topW = std::clamp(mix(width, std::max(suctionW, width * .58f), funnel),
+                                      suctionW, std::min(start_.width, width));
+        const float botW = std::clamp(mix(width, std::min(start_.width, width * 1.22f), funnel),
+                                      topW, c.screenWidth);
+        genie->active = true;
+        genie->topY = top;
+        genie->botY = top + height;
+        genie->topCenterX = genieTopCX;
+        genie->topWidth = topW;
+        genie->botCenterX = genieBotCX;
+        genie->botWidth = botW;
+        genie->radius = radius;
+        genie->alpha = alpha;
+        genie->cropAnchorY = anchor;
+        genie->stretchY = stretch;
+    }
+
     return {centerX - width * .5f, top, width, height, radius, alpha, rotation, anchor, 0.f, stretch,
             skewX};
 }
@@ -221,22 +271,31 @@ FlightFrame Motion::sample(float elapsedMs, float originalAlpha) const {
         time = budget >= tail ? profile::kDurationMs + elapsed
                               : profile::kDurationMs + elapsed * (tail / budget);
     }
-    FlightFrame output{appAt(time), islandAt(time)};
     const float startTimeMs = phase_ * profile::kDurationMs;
     const float flightSpanMs = std::max(profile::kDurationMs - startTimeMs, 1.f);
-    const float uFlight = unit((time - startTimeMs) / flightSpanMs);
+    const float uLinear = unit((time - startTimeMs) / flightSpanMs);
+    const float uFlight = time <= profile::kDurationMs ? rateAt(uLinear) : 1.f;
+    const float appTime = startTimeMs + uFlight * flightSpanMs;
+    const float islandTime = time <= profile::kDurationMs ? appTime : time;
+    GenieWarp genie{};
+    FlightFrame output{appAt(appTime, &genie), islandAt(islandTime), genie};
     output.seedSide = side_;
-    output.seedOverlapMs = std::max(60.f, (kExpandTriggerU - kSeedTriggerU) * flightSpanMs * c.timeScale);
+    const float seedT = c.customRate ? rateInverse(kSeedTriggerU) : kSeedTriggerU;
+    const float expandT = c.customRate ? rateInverse(kExpandTriggerU) : kExpandTriggerU;
+    const float overlapSpan = std::max(0.05f, expandT - seedT);
+    output.seedOverlapMs = std::max(60.f, overlapSpan * flightSpanMs * c.timeScale);
     output.triggerSeed = c.deferExpand && elapsedMs > 0.f && uFlight >= kSeedTriggerU;
     output.triggerExpand = c.deferExpand && elapsedMs > 0.f &&
                            (uFlight >= kExpandTriggerU || elapsedMs >= duration);
     if (elapsedMs <= 0.f) {
         output.app = start_;
+        output.genie.active = false;
         output.preserveAppTransform = true;
     }
     const float handoff = kHandoffFraction * profile::kDurationMs * c.timeScale;
     if (c.nativeAlpha) {
         output.app.alpha = unit(originalAlpha);
+        output.genie.alpha = output.app.alpha;
         output.element.alpha = 1.f - output.app.alpha;
     } else if (start_.alpha < 1.f && elapsedMs < handoff) {
         // Carry the partially visible element smoothly out of a reversed open.

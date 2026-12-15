@@ -13,6 +13,8 @@ struct MotionConfig {
     bool spring{}, nativeAlpha{}, deferExpand{};
     float initialBlur{1.f};
     bool cardTilt{true};
+    bool customRate{};
+    float rateSamples[41]{};
 };
 
 // All lengths are in logical display pixels. No SurfaceControl or Android clock
@@ -28,8 +30,10 @@ private:
     WindowFrame start_{};
     float phase_{}, side_{};
 
+    float rateAt(float uLinear) const;
+    float rateInverse(float targetU) const;
     WindowFrame islandAt(float time) const;
-    WindowFrame appAt(float time) const;
+    WindowFrame appAt(float time, GenieWarp* genie = nullptr) const;
 };
 
 }  // namespace island

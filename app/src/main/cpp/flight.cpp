@@ -5,12 +5,19 @@
 #include <android/binder_parcel.h>
 #include <android/log.h>
 #include <atomic>
+#include <cerrno>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <fcntl.h>
 #include <mutex>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "app_blur.h"
+#include "genie_renderer.h"
 #include "frame_hook.h"
 #include "launcher_gate.h"
 #include "motion.h"
@@ -29,6 +36,13 @@ struct Cutout {
     int32_t magic, cx, cy, width, height;
 };
 static_assert(sizeof(Cutout) == 20);
+constexpr int32_t kRateSampleCount = 41;
+constexpr int32_t kRateScale = 100'000;
+struct RateSuffix {
+    int32_t magic;
+    int32_t samples[kRateSampleCount];
+};
+static_assert(sizeof(RateSuffix) == 168);
 constexpr int32_t kSpring = 1, kNativeAlpha = 2, kLog = 4, kDeferExpand = 8, kNoCardTilt = 16;
 constexpr transaction_code_t kExpandTrigger = 0x00495345;
 constexpr int32_t kExpandMagic = 0x49534c45;
@@ -45,9 +59,9 @@ struct Flight {
     char packageName[256]{};
     uint32_t packageLen{};
     int64_t requested{}, started{};
-    float minWidth{}, lastAlpha{};
+    float minWidth{}, lastAlpha{}, lastSourceW{}, lastSourceH{};
     unsigned frames{};
-    bool log{}, reversing{}, seedSent{}, expandSent{};
+    bool log{}, reversing{}, seedSent{}, expandSent{}, appDetached{};
 };
 
 struct DeferredRelease {
@@ -77,6 +91,120 @@ std::atomic<bool> active{false};
 std::mutex stateLock;
 Flight flight;
 uint64_t sequence{};
+
+void applySampleInts(const int32_t* samples, MotionConfig& config) {
+    bool custom = false;
+    for (int i = 0; i < kRateSampleCount; ++i) {
+        if (samples[i] < 0 || samples[i] > kRateScale) return;
+        const float value = samples[i] / static_cast<float>(kRateScale);
+        config.rateSamples[i] = value;
+        const float linear = i / static_cast<float>(kRateSampleCount - 1);
+        if (std::abs(value - linear) > 5e-4f) custom = true;
+    }
+    config.customRate = custom;
+}
+
+bool readHomeRateCache(MotionConfig& config) {
+    static char cachePath[256]{};
+    static bool pathReady = false;
+    static bool pathTried = false;
+    if (!pathTried) {
+        pathTried = true;
+        const int fd = open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) {
+            char pkg[128]{};
+            const ssize_t n = read(fd, pkg, sizeof(pkg) - 1);
+            close(fd);
+            if (n > 0 && std::memchr(pkg, '\0', static_cast<size_t>(n))) {
+                const uint32_t userId = static_cast<uint32_t>(getuid()) / 100000u;
+                const int len = std::snprintf(cachePath, sizeof(cachePath),
+                                              "/data/user/%u/%s/cache/.island_rate_curve", userId,
+                                              pkg);
+                pathReady = len > 0 && len < static_cast<int>(sizeof(cachePath));
+            }
+        }
+    }
+    if (!pathReady) return false;
+
+    static struct timespec lastMtime{};
+    static off_t lastSize{-1};
+    static bool cachedCustom = false;
+    static int32_t cachedTimeScaleMilli = 0;
+    static float cachedSamples[kRateSampleCount]{};
+
+    struct stat st{};
+    if (stat(cachePath, &st) != 0 || st.st_size <= 0 || st.st_size > 2048) return false;
+    if (st.st_mtim.tv_sec == lastMtime.tv_sec && st.st_mtim.tv_nsec == lastMtime.tv_nsec &&
+        st.st_size == lastSize) {
+        config.customRate = cachedCustom;
+        if (cachedCustom) {
+            std::memcpy(config.rateSamples, cachedSamples, sizeof(cachedSamples));
+        }
+        if (cachedTimeScaleMilli >= 500 && cachedTimeScaleMilli <= 2000) {
+            config.timeScale = cachedTimeScaleMilli / 1000.f;
+        }
+        return true;
+    }
+
+    const int fd = open(cachePath, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    char buf[1024]{};
+    ssize_t total = 0;
+    while (total < static_cast<ssize_t>(sizeof(buf) - 1)) {
+        const ssize_t r = read(fd, buf + total, sizeof(buf) - 1 - static_cast<size_t>(total));
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        total += r;
+    }
+    close(fd);
+    if (total <= 0) return false;
+    buf[total] = '\0';
+
+    constexpr char kHeaderV1[] = "ISLAND_RATE_V1 ";
+    constexpr char kHeaderV2[] = "ISLAND_RATE_V2 ";
+    constexpr size_t kHeaderV1Len = sizeof(kHeaderV1) - 1;
+    constexpr size_t kHeaderV2Len = sizeof(kHeaderV2) - 1;
+    bool isV2 = false;
+    const char* cursor = nullptr;
+    if (std::strncmp(buf, kHeaderV2, kHeaderV2Len) == 0) {
+        isV2 = true;
+        cursor = buf + kHeaderV2Len;
+    } else if (std::strncmp(buf, kHeaderV1, kHeaderV1Len) == 0) {
+        cursor = buf + kHeaderV1Len;
+    } else {
+        return false;
+    }
+
+    char* end = nullptr;
+    const long customFlag = std::strtol(cursor, &end, 10);
+    if (end == cursor || (customFlag != 0 && customFlag != 1)) return false;
+    cursor = end;
+
+    int32_t timeScaleMilli = 0;
+    if (isV2) {
+        const long parsedScale = std::strtol(cursor, &end, 10);
+        if (end == cursor || parsedScale < 500 || parsedScale > 2000) return false;
+        timeScaleMilli = static_cast<int32_t>(parsedScale);
+        cursor = end;
+    }
+
+    int32_t parsed[kRateSampleCount]{};
+    for (int i = 0; i < kRateSampleCount; ++i) {
+        const long val = std::strtol(cursor, &end, 10);
+        if (end == cursor || val < 0 || val > kRateScale) return false;
+        parsed[i] = static_cast<int32_t>(val);
+        cursor = end;
+    }
+    applySampleInts(parsed, config);
+    if (customFlag == 0) config.customRate = false;
+    if (isV2) config.timeScale = timeScaleMilli / 1000.f;
+    lastMtime = st.st_mtim;
+    lastSize = st.st_size;
+    cachedCustom = config.customRate;
+    cachedTimeScaleMilli = timeScaleMilli;
+    std::memcpy(cachedSamples, config.rateSamples, sizeof(cachedSamples));
+    return true;
+}
 
 bool readConfig(const AParcel* parcel, MotionConfig& config, bool& log) {
     if (!parcel) return false;
@@ -122,12 +250,32 @@ bool readConfig(const AParcel* parcel, MotionConfig& config, bool& log) {
     // Optional prefix keeps both the v1 reply and the cutout suffix readable by older launchers.
     int32_t blur[2]{};
     constexpr int32_t withBlur = extended + sizeof(blur);
+    bool hasRateInParcel = false;
     if (size >= withBlur + 4 && hole.magic == 0x484f4c45 &&
         AParcel_marshal(parcel, reinterpret_cast<uint8_t*>(blur), size - withBlur, sizeof(blur)) == STATUS_OK &&
         blur[0] == 0x424c5552 && blur[1] >= 0 && blur[1] <= 200) {
         config.initialBlur = blur[1] / 100.f;
+        RateSuffix rate{};
+        constexpr int32_t withRate = withBlur + sizeof(RateSuffix);
+        if (size >= withRate + 4 &&
+            AParcel_marshal(parcel, reinterpret_cast<uint8_t*>(&rate), size - withRate,
+                            sizeof(RateSuffix)) == STATUS_OK &&
+            rate.magic == 0x52415445) {
+            applySampleInts(rate.samples, config);
+            hasRateInParcel = true;
+        }
     }
     config.timeScale = r.timeScale / 1000.f;
+    MotionConfig homeCache{};
+    if (readHomeRateCache(homeCache)) {
+        if (!hasRateInParcel) {
+            config.customRate = homeCache.customRate;
+            std::memcpy(config.rateSamples, homeCache.rateSamples, sizeof(homeCache.rateSamples));
+        }
+        if (homeCache.timeScale >= .5f && homeCache.timeScale <= 2.f) {
+            config.timeScale = homeCache.timeScale;
+        }
+    }
     config.spring = r.flags & kSpring;
     config.nativeAlpha = r.flags & kNativeAlpha;
     config.deferExpand = (r.flags & kDeferExpand) && !config.nativeAlpha;
@@ -187,6 +335,7 @@ void finish(const char* reason, DeferredRelease& release) {
         }
     }
     clearAppBlur(flight.gate.generation);
+    clearGenieOverlay(flight.gate.generation);
     clearFlightElementSurface(flight.gate.generation);
     if (flight.log) {
         __android_log_print(ANDROID_LOG_INFO, "IslandAnim", "Home close %s frames=%u", reason,
@@ -258,7 +407,7 @@ bool startIslandFlight(const AParcel* reply, const LauncherElement& element,
         }
         flight.gate = {++sequence, element.layerId, element.appLayerId,
                        flight.config.screenWidth, flight.config.screenHeight,
-                       flight.config.nativeAlpha};
+                       flight.config.nativeAlpha, flight.config.cardTilt, flight.log};
         flight.requested = monotonicNanos();
         flight.reversing = element.reversing;
         if (flight.config.deferExpand && proxy && packageName && packageLen > 0 &&
@@ -296,14 +445,35 @@ void endIslandFlight() {
 
 void onLayerRemoved(uint64_t generation, int32_t layerId) {
     DeferredRelease release;
+    bool wakeStandalone = false;
     {
         std::lock_guard lock(stateLock);
         // A new close may already have reused the same leash while we inspected it.
         if (flight.gate.generation == generation && flight.gate.appLayerId == layerId) {
-            finish("app removed", release);
+            const int64_t now = monotonicNanos();
+            const float elapsedMs = flight.started ? (now - flight.started) / 1e6f : 0.f;
+            const bool continueGenie = flight.started && flight.config.cardTilt &&
+                                       !flight.reversing && !flight.expandSent &&
+                                       elapsedMs < flight.motion.durationMs() &&
+                                       hasGenieCaptureReady(generation);
+            if (continueGenie) {
+                flight.appDetached = true;
+                wakeStandalone = true;
+                if (flight.log) {
+                    __android_log_print(
+                            ANDROID_LOG_INFO, "IslandAnim",
+                            "Home app detached at %.1f/%.1fms -> standalone Genie",
+                            elapsedMs, flight.motion.durationMs());
+                }
+            } else {
+                finish("app removed", release);
+            }
         } else if (flight.gate.generation == generation && flight.gate.elementLayerId == layerId) {
             clearFlightElementSurface(generation);
         }
+    }
+    if (wakeStandalone) {
+        triggerGenieStandalone(generation);
     }
 }
 
@@ -342,7 +512,9 @@ bool sampleFlight(uint64_t generation, uintptr_t windowId, float w, float h,
         if (!live(now, release) || generation != gate.generation || windowId > INT32_MAX ||
             w != gate.screenWidth || h != gate.screenHeight) return false;
         const auto id = static_cast<int32_t>(windowId);
-        if (id != gate.appLayerId) return false;
+        if (id != gate.appLayerId || flight.appDetached) return false;
+        flight.lastSourceW = w;
+        flight.lastSourceH = h;
         if (!flight.started) {
             if (!isClosingWindow(original, w, h)) return false;
             flight.motion.begin(flight.config, original);
@@ -411,6 +583,44 @@ bool previewFlight(uint64_t generation, FlightFrame* output) {
         }
     }
     return true;
+}
+
+bool stepStandaloneGenie(uint64_t generation, WindowFrame* app, GenieWarp* genie,
+                         float* sourceWidth, float* sourceHeight, bool* appDetached) {
+    if (!app || !genie || !sourceWidth || !sourceHeight || !appDetached) return false;
+    DeferredRelease release;
+    {
+        std::lock_guard lock(stateLock);
+        const int64_t now = monotonicNanos();
+        if (!live(now, release) || flight.gate.generation != generation || !flight.started ||
+            !flight.config.cardTilt || flight.reversing) {
+            return false;
+        }
+        const float elapsedMs = (now - flight.started) / 1e6f;
+        const float duration = flight.motion.durationMs();
+        const FlightFrame frame = flight.motion.sample(elapsedMs, 0.f);
+        if (frame.triggerSeed) {
+            queueSeedRelease(release, frame.seedSide, frame.seedOverlapMs);
+        }
+        if (frame.triggerExpand) {
+            const bool firing = !flight.expandSent && flight.proxy && flight.packageLen > 0;
+            queueExpandRelease(release, frame.seedSide, frame.seedOverlapMs);
+            if (firing && flight.log) {
+                __android_log_print(ANDROID_LOG_INFO, "IslandAnim",
+                                    "Home standalone expand trigger elapsed=%.1fms", elapsedMs);
+            }
+        }
+        if (elapsedMs >= duration || !frame.genie.active || frame.genie.alpha <= 0.f) {
+            finish("standalone complete", release);
+            return false;
+        }
+        *app = frame.app;
+        *genie = frame.genie;
+        *sourceWidth = flight.lastSourceW > 1.f ? flight.lastSourceW : flight.config.screenWidth;
+        *sourceHeight = flight.lastSourceH > 1.f ? flight.lastSourceH : flight.config.screenHeight;
+        *appDetached = flight.appDetached;
+        return true;
+    }
 }
 
 }  // namespace island

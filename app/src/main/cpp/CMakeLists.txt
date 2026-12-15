@@ -8,6 +8,7 @@ add_library(island_flight SHARED
     launcher_gate.cpp
     frame_hook.cpp
     app_blur.cpp
+    genie_renderer.cpp
     flight.cpp
     motion.cpp
 )

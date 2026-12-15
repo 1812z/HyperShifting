@@ -209,7 +209,7 @@ bool retainSurface(void* transaction, const void* surface, int32_t id, uint64_t 
     }
     layer = {owned, id, generation, Clock::now() + kIdleTimeout, Phase::Drawing, effect};
     if (effect) {
-        display.setRelativeLayer(transaction, owned, surface, 1);
+        display.setRelativeLayer(transaction, owned, surface, 2);
         display.crop(transaction, owned, 0, 0, width, height);
         display.show(transaction, owned);
     } else {

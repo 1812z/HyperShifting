@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicReference;
 
 import dev.island.iosanim.anim.IosProfile;
+import dev.island.iosanim.anim.RateCurve;
 import dev.island.iosanim.config.IslandPrefs;
 import io.github.libxposed.api.XposedInterface;
 
@@ -42,6 +43,7 @@ final class IslandFlightBridge {
     private static final int MAGIC = 0x49534C44;
     private static final int CUTOUT = 0x484F4C45;
     private static final int BLUR = 0x424C5552;
+    private static final int RATE = 0x52415445;
     private static final int VERSION = 1;
     private static final int SPRING = 1, NATIVE_ALPHA = 2, LOG = 4, DEFER_EXPAND = 8, NO_CARD_TILT = 16;
 
@@ -482,9 +484,15 @@ final class IslandFlightBridge {
         // can read its original twelve words during a SystemUI hot reload.
         float blur = prefs.getFloat(IslandPrefs.KEY_INITIAL_BLUR, IslandPrefs.DEFAULT_INITIAL_BLUR);
         if (!(blur >= 0 && blur <= IslandPrefs.MAX_INITIAL_BLUR)) blur = IslandPrefs.DEFAULT_INITIAL_BLUR;
-        int[] words = {BLUR, Math.round(blur), CUTOUT, cx, cy, seedWidth, seedHeight,
+        RateCurve rateCurve = RateCurve.fromPreferences(prefs);
+        int[] rateSamples = rateCurve.toFixedPointSamples();
+        int[] suffix = {BLUR, Math.round(blur), CUTOUT, cx, cy, seedWidth, seedHeight,
                 MAGIC, VERSION, flags, display.width(), display.height(), target.left,
                 target.top, target.right, target.bottom, Math.round(duration * 1000f), pillWidth, pillHeight};
+        int[] words = new int[1 + rateSamples.length + suffix.length];
+        words[0] = RATE;
+        System.arraycopy(rateSamples, 0, words, 1, rateSamples.length);
+        System.arraycopy(suffix, 0, words, 1 + rateSamples.length, suffix.length);
         int originalSize = reply.dataSize();
         try {
             for (int word : words) reply.writeInt(word);

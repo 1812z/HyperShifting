@@ -65,6 +65,8 @@ final class IslandTransitionMotionHook {
     private PluginSymbols symbols;
     private PendingSingleAppear pendingSingle;
     private PendingSplitSide pendingSplitSide;
+    private long lastWindowTouchMs;
+    private long splitArmedUntilMs;
     private volatile boolean loggedFirstDraw;
     private volatile boolean loggedFirstSeedDraw;
 
@@ -217,16 +219,31 @@ final class IslandTransitionMotionHook {
 
     private Object onActivityAdded(XposedInterface.Chain chain, PluginSymbols sym, Method getWindow,
             Method rebuilding) throws Throwable {
-        Object result = chain.proceed();
         Object event = chain.getArg(0);
-        if (event == null || !"AddDynamicIsland".equals(event.getClass().getSimpleName())
-                || !Looper.getMainLooper().isCurrentThread()) return result;
+        boolean addIsland = event != null
+                && "AddDynamicIsland".equals(event.getClass().getSimpleName())
+                && Looper.getMainLooper().isCurrentThread();
+        if (addIsland) {
+            try {
+                if (isFeatureEnabled() && chain.getArg(1) instanceof View added
+                        && IslandSplitTrigger.isAddedActivity(stateName(sym, added),
+                                Boolean.TRUE.equals(rebuilding.invoke(chain.getThisObject())))) {
+                    synchronized (stateLock) {
+                        armSplitLocked(SystemClock.uptimeMillis(), 900L);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        Object result = chain.proceed();
+        if (!addIsland) return result;
         try {
             if (isFeatureEnabled() && chain.getArg(1) instanceof View added
                     && IslandSplitTrigger.isAddedActivity(stateName(sym, added),
                             Boolean.TRUE.equals(rebuilding.invoke(chain.getThisObject())))
                     && getWindow.invoke(chain.getThisObject()) instanceof View window) {
                 synchronized (stateLock) {
+                    armSplitLocked(SystemClock.uptimeMillis(), 900L);
                     startCurrentPair(sym, window, "AddDynamicIsland");
                 }
             }
@@ -241,6 +258,9 @@ final class IslandTransitionMotionHook {
         boolean position = "request_close_position".equals(chain.getArg(0));
         if ((!position && !"close_app_start".equals(chain.getArg(0)))
                 || Boolean.TRUE.equals(chain.getArg(1)) || Boolean.TRUE.equals(chain.getArg(2))) {
+            synchronized (stateLock) {
+                armSplitLocked(SystemClock.uptimeMillis(), 1800L);
+            }
             return chain.proceed();
         }
         View window = null;
@@ -268,6 +288,7 @@ final class IslandTransitionMotionHook {
             if (!position) {
                 // The controller has now resolved priority, including a third app sent to Hidden.
                 synchronized (stateLock) {
+                    armSplitLocked(SystemClock.uptimeMillis(), 1800L);
                     startCurrentPair(sym, window, "close_app_start");
                 }
             }
@@ -306,17 +327,21 @@ final class IslandTransitionMotionHook {
     }
 
     private Object onTouch(XposedInterface.Chain chain) throws Throwable {
-        if (chain.getArg(0) instanceof MotionEvent event
-                && event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+        if (chain.getArg(0) instanceof MotionEvent event) {
+            int action = event.getActionMasked();
             synchronized (stateLock) {
+                lastWindowTouchMs = SystemClock.uptimeMillis();
+                splitArmedUntilMs = 0L;
                 pendingSingle = null;
                 pendingSplitSide = null;
-                WindowState ws = windowStates.get(chain.getThisObject());
-                if (ws != null) {
-                    if (ws.seed != null) ws.seed.finish(false);
-                    if (ws.single != null) ws.single.finish(true);
-                    if (ws.split != null) ws.split.finish();
-                    windowStates.remove(chain.getThisObject());
+                if (action == MotionEvent.ACTION_DOWN) {
+                    WindowState ws = windowStates.get(chain.getThisObject());
+                    if (ws != null) {
+                        if (ws.seed != null) ws.seed.finish(false);
+                        if (ws.single != null) ws.single.finish(true);
+                        if (ws.split != null) ws.split.finish();
+                        windowStates.remove(chain.getThisObject());
+                    }
                 }
             }
         }
@@ -406,6 +431,7 @@ final class IslandTransitionMotionHook {
             windowStates.remove(window);
         }
         if (!paired && !IslandSplitTrigger.isDirectArrival(name)) return;
+        if (!isSplitArmedLocked(now)) return;
         View main = paired ? mainCandidate : (View) sym.mGetCurrentBigIslandState.invoke(window);
         if (main == null || main == view || target == null
                 || !containsProp(sym, target, sym.pClipStart)
@@ -465,7 +491,8 @@ final class IslandTransitionMotionHook {
         Object delegate = sym.mGetAnimatorDelegate.invoke(small);
         float islandScale = sym.fDelegateAnimScale == null ? 1 : sym.fDelegateAnimScale.getFloat(delegate);
         if (!Float.isFinite(islandScale) || islandScale <= .1f) return;
-        float scale = clamp(durationScalePref() * islandScale, .5f, 2f);
+        float scale = clamp(splitDurationScalePref() * islandScale, .5f, 2f);
+        splitArmedUntilMs = 0L;
         PendingSplitSide splitImpact = pendingSplitSide;
         pendingSplitSide = null;
         long nowMs = SystemClock.uptimeMillis();
@@ -499,6 +526,7 @@ final class IslandTransitionMotionHook {
             }
             if (pendingSplitSide != null && (pkg == null || pkg.isEmpty() || pkg.equals(pendingSplitSide.pkg))) {
                 pendingSplitSide = null;
+                splitArmedUntilMs = 0L;
             }
             for (WindowState ws : new ArrayList<>(windowStates.values())) {
                 if (ws.seed != null && (pkg == null || pkg.isEmpty() || pkg.equals(ws.seed.pkg))) {
@@ -525,7 +553,9 @@ final class IslandTransitionMotionHook {
                 if (existingBig != null || existingSmall != null || existingExpanded != null) {
                     pendingSingle = null;
                     if (existingBig != null && existingExpanded == null && Float.isFinite(side)) {
-                        pendingSplitSide = new PendingSplitSide(pkg, side, SystemClock.uptimeMillis());
+                        long nowMs = SystemClock.uptimeMillis();
+                        pendingSplitSide = new PendingSplitSide(pkg, side, nowMs);
+                        armSplitLocked(nowMs, 1800L);
                     } else {
                         pendingSplitSide = null;
                     }
@@ -543,7 +573,8 @@ final class IslandTransitionMotionHook {
                 pendingSingle = null;
                 return;
             }
-            float scale = clamp(durationScalePref(), 0.5f, 2f);
+            float scale = clamp(singleAppearDurationScalePref(), 0.5f, 2f);
+            lastWindowTouchMs = 0L;
             float resolvedOverlap = overlapMs > 0 ? Math.max(60f, Math.min(600f, overlapMs))
                     : IslandSingleAppearMotion.DEFAULT_OVERLAP_MS;
             long now = SystemClock.uptimeMillis();
@@ -572,6 +603,7 @@ final class IslandTransitionMotionHook {
         if (pkg == null || pkg.isEmpty()) return;
         synchronized (stateLock) {
             long now = SystemClock.uptimeMillis();
+            armSplitLocked(now, 1800L);
             if (Float.isFinite(side)) {
                 pendingSplitSide = new PendingSplitSide(pkg, side, now);
             } else if (pendingSplitSide != null && pkg.equals(pendingSplitSide.pkg)) {
@@ -589,7 +621,7 @@ final class IslandTransitionMotionHook {
             long startMs = pendingSingle != null && pkg.equals(pendingSingle.pkg)
                     ? pendingSingle.startMs : 0L;
             float scale = pendingSingle != null && pkg.equals(pendingSingle.pkg)
-                    ? pendingSingle.scale : clamp(durationScalePref(), 0.5f, 2f);
+                    ? pendingSingle.scale : clamp(singleAppearDurationScalePref(), 0.5f, 2f);
             View window = latestWindow.get();
             WindowState ws = window != null ? windowStates.get(window) : null;
             if (ws != null && ws.seed != null && pkg.equals(ws.seed.pkg)) {
@@ -626,6 +658,7 @@ final class IslandTransitionMotionHook {
                 && (viewPkg == null || viewPkg.isEmpty() || viewPkg.equals(seed.pkg));
         if (!matchesPending && !matchesSeed) return;
         pendingSingle = null;
+        splitArmedUntilMs = 0L;
 
         float[] targetPos = readTargetBounds(sym, view, target);
         if (targetPos == null) return;
@@ -637,20 +670,22 @@ final class IslandTransitionMotionHook {
         Object delegate = sym.mGetAnimatorDelegate.invoke(view);
         float islandScale = sym.fDelegateAnimScale == null ? 1f : sym.fDelegateAnimScale.getFloat(delegate);
         if (!Float.isFinite(islandScale) || islandScale <= .1f) islandScale = 1f;
-        float scale = clamp(durationScalePref() * islandScale, .5f, 2f);
+        float scale = clamp(singleAppearDurationScalePref() * islandScale, .5f, 2f);
 
         float side = matchesSeed ? seed.side : pending.side;
-        float overlapMs = matchesSeed ? seed.overlapMs : pending.overlapMs;
+        float overlapMs = IslandSingleAppearMotion.DEFAULT_OVERLAP_MS;
         PillRect hole = matchesSeed ? seed.hole : pending.hole;
         long startMs;
         if (matchesSeed) {
-            float elapsedScaled = (now - seed.startMs) / Math.max(0.1f, seed.scale);
-            startMs = now - Math.round(elapsedScaled * scale);
+            float animMs = seed.animMsAt(now);
+            startMs = now - Math.round(animMs * scale);
         } else if (pending != null && pending.startMs > 0L) {
-            float elapsedScaled = (now - pending.startMs) / Math.max(0.1f, pending.scale);
-            startMs = now - Math.round(elapsedScaled * scale);
+            float seedSpan = Math.max(60f, pending.overlapMs);
+            float animMs = Math.min(IslandSingleAppearMotion.DEFAULT_OVERLAP_MS,
+                    Math.max(0f, now - pending.startMs) * (IslandSingleAppearMotion.DEFAULT_OVERLAP_MS / seedSpan));
+            startMs = now - Math.round(animMs * scale);
         } else {
-            startMs = now - Math.round(overlapMs * scale);
+            startMs = now - Math.round(IslandSingleAppearMotion.DEFAULT_OVERLAP_MS * scale);
         }
 
         if (ws != null && ws.single != null) ws.single.finish(true);
@@ -862,18 +897,29 @@ final class IslandTransitionMotionHook {
             paint.setStyle(Paint.Style.FILL);
         }
 
+        float animMsAt(long now) {
+            float realElapsed = Math.max(0f, now - startMs);
+            if (realElapsed <= overlapMs) {
+                return realElapsed * (IslandSingleAppearMotion.DEFAULT_OVERLAP_MS / overlapMs);
+            }
+            return IslandSingleAppearMotion.DEFAULT_OVERLAP_MS
+                    + (realElapsed - overlapMs) / Math.max(0.1f, scale);
+        }
+
         void draw(Canvas canvas) {
             if (ws.seed != this || !window.isAttachedToWindow() || !isFeatureEnabled()) {
                 finish(true);
                 return;
             }
-            float ms = (SystemClock.uptimeMillis() - startMs) / scale;
-            if (ms >= Math.max(680f, overlapMs + 400f)) {
+            long now = SystemClock.uptimeMillis();
+            float realElapsed = Math.max(0f, now - startMs);
+            if (realElapsed >= overlapMs + 400f * scale) {
                 finish(true);
                 return;
             }
+            float ms = animMsAt(now);
             IslandSingleAppearMotion frame = new IslandSingleAppearMotion(
-                    ms, target, hole, side, overlapMs);
+                    ms, target, hole, side, IslandSingleAppearMotion.DEFAULT_OVERLAP_MS);
             rect.set(frame.rect.left, frame.rect.top, frame.rect.right, frame.rect.bottom);
             canvas.drawRoundRect(rect, frame.rect.cornerRadius, frame.rect.cornerRadius, paint);
             if (!loggedFirstSeedDraw) {
@@ -1070,15 +1116,33 @@ final class IslandTransitionMotionHook {
         return profile != IslandPrefs.PROFILE_NATIVE;
     }
 
-    private float durationScalePref() {
+    private void armSplitLocked(long now, long durationMs) {
+        splitArmedUntilMs = Math.max(splitArmedUntilMs, now + durationMs);
+        lastWindowTouchMs = 0L;
+    }
+
+    private boolean isSplitArmedLocked(long now) {
+        return now <= splitArmedUntilMs
+                && (lastWindowTouchMs <= 0L || now - lastWindowTouchMs > 1200L);
+    }
+
+    private float singleAppearDurationScalePref() {
+        return readScalePref(IslandPrefs.KEY_SINGLE_APPEAR_DURATION_SCALE,
+                IslandPrefs.DEFAULT_SINGLE_APPEAR_DURATION_SCALE);
+    }
+
+    private float splitDurationScalePref() {
+        return readScalePref(IslandPrefs.KEY_SPLIT_DURATION_SCALE,
+                IslandPrefs.DEFAULT_SPLIT_DURATION_SCALE);
+    }
+
+    private float readScalePref(String key, float fallback) {
         SharedPreferences prefs = host.preferences();
         if (prefs == null) {
-            return IslandPrefs.DEFAULT_DURATION_SCALE;
+            return fallback;
         }
-        float scale = prefs.getFloat(IslandPrefs.KEY_DURATION_SCALE,
-                IslandPrefs.DEFAULT_DURATION_SCALE);
-        return Float.isFinite(scale) && scale >= 0.5f && scale <= 2.0f
-                ? scale : IslandPrefs.DEFAULT_DURATION_SCALE;
+        float scale = prefs.getFloat(key, fallback);
+        return Float.isFinite(scale) && scale >= 0.5f && scale <= 2.0f ? scale : fallback;
     }
 
     private static float clamp(float v, float min, float max) {

@@ -74,7 +74,7 @@ void installDisplayApi() {
     display.setName = [](void*, OwnedString*) {};
     display.build = [](void*) { return BuildResult{0, {new Surface{81}}}; };
     display.setRelativeLayer = [](void*, const void* effect, const void* appLayer, int z) {
-        assert(api.layerId(effect) == 81 && appLayer == &app && z == 1);
+        assert(api.layerId(effect) == 81 && appLayer == &app && z == 2);
     };
     display.crop = [](void*, const void*, int x, int y, int w, int h) {
         assert(x == 0 && y == 0 && w == 1220 && h == 2656);

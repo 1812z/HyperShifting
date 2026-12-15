@@ -1,4 +1,5 @@
 #include "app_blur.h"
+#include "genie_renderer.h"
 #include "flight.h"
 #include "frame_hook.h"
 #include "launcher_gate.h"
@@ -72,9 +73,10 @@ void installIfLoaded() {
     const bool frames = installFrameHook(base);
     const bool gate = frames && installLauncherGate(base);
     const bool blur = gate && initAppBlur();
+    const bool genie = gate && initGenieRenderer();
     __android_log_print(gate ? ANDROID_LOG_INFO : ANDROID_LOG_WARN, "IslandAnim",
-                        "Home native hooks: frame=%d gate=%d blur=%d displayBlur=%d",
-                        frames, gate, blur, hasDisplayBlur());
+                        "Home native hooks: frame=%d gate=%d blur=%d displayBlur=%d genie=%d",
+                        frames, gate, blur, hasDisplayBlur(), genie);
 }
 
 void onLoaded(const char* name, void* handle) {

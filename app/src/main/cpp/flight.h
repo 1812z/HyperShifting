@@ -15,6 +15,18 @@ struct FlightGate {
     int32_t appLayerId{-1};
     float screenWidth{}, screenHeight{};
     bool nativeAlpha{};
+    bool cardTilt{true};
+    bool log{};
+};
+
+// Curved macOS-Genie funnel state in logical screen pixels for GPU rendering.
+struct GenieWarp {
+    bool active{};
+    float topY{}, botY{};
+    float topCenterX{}, topWidth{};
+    float botCenterX{}, botWidth{};
+    float radius{}, alpha{};
+    float cropAnchorY{}, stretchY{1.f};
 };
 
 // Screen pixels before rotation about the center. cropAnchorY is the fraction
@@ -32,6 +44,7 @@ struct WindowFrame {
 
 struct FlightFrame {
     WindowFrame app, element;
+    GenieWarp genie{};
     int blurRadius{};
     int displayBlurRadius{};
     float seedSide{};
@@ -58,5 +71,7 @@ bool bindElement(uint64_t generation, int32_t id);
 bool sampleFlight(uint64_t generation, uintptr_t windowId, float sourceWidth, float sourceHeight,
                   const WindowFrame& original, FlightFrame* output);
 bool previewFlight(uint64_t generation, FlightFrame* output);
+bool stepStandaloneGenie(uint64_t generation, WindowFrame* app, GenieWarp* genie,
+                         float* sourceWidth, float* sourceHeight, bool* appDetached);
 
 }  // namespace island
