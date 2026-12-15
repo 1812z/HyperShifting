@@ -26,6 +26,8 @@ struct WindowFrame {
     float contentWidth{};
     // Ratio of the vertical and horizontal matrix scales, before cropping.
     float stretchY{1.f};
+    // Horizontal shear tangent (dx / dy) producing macOS-genie-like suction slant.
+    float skewX{0.f};
 };
 
 struct FlightFrame {

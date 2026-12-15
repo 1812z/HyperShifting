@@ -46,6 +46,9 @@ public final class IslandPrefs {
     public static final String KEY_LOGGING = "logging";
     public static final boolean DEFAULT_LOGGING = true;
 
+    public static final String KEY_CARD_TILT = "card_tilt";
+    public static final boolean DEFAULT_CARD_TILT = true;
+
     private IslandPrefs() {
     }
 }

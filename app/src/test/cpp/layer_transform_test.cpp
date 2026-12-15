@@ -9,11 +9,10 @@ using namespace island;
 
 void checkCenter(const WindowFrame& frame, const LayerTransform& transform) {
     const auto& crop = transform.crop;
-    const float x = (crop.left + crop.right) * .5f * transform.scaleX;
-    const float y = (crop.top + crop.bottom) * .5f * transform.scaleY;
-    const float angle = frame.rotationDeg * kRadians;
-    const float screenX = x * std::cos(angle) - y * std::sin(angle) + transform.tx;
-    const float screenY = x * std::sin(angle) + y * std::cos(angle) + transform.ty;
+    const float cx = (crop.left + crop.right) * .5f;
+    const float cy = (crop.top + crop.bottom) * .5f;
+    const float screenX = transform.m00 * cx + transform.m01 * cy + transform.tx;
+    const float screenY = transform.m10 * cx + transform.m11 * cy + transform.ty;
     assert(std::abs(screenX - frame.left - frame.width * .5f) < .001f);
     assert(std::abs(screenY - frame.top - frame.height * .5f) < .001f);
 }
@@ -48,8 +47,21 @@ int main() {
     assert(makeLayerTransform(app, 1220, 2656, transform));
     assert(transform.crop.top == 1068 && transform.crop.bottom == 1588);
     checkCenter(app, transform);
+
+    app.rotationDeg = -6.f;
+    app.skewX = .28f;
+    assert(makeLayerTransform(app, 1220, 2656, transform));
+    checkCenter(app, transform);
+    // Positive skewX with negative rotation tilts the card's top left while keeping rows flatter.
+    assert(transform.m01 > 0.f && transform.m10 < 0.f);
+    const float topOffset = transform.m01 * -(transform.crop.bottom - transform.crop.top) * .5f;
+    assert(topOffset < 0.f);
+
+    app.skewX = 1.5f;
+    assert(!makeLayerTransform(app, 1220, 2656, transform));
+    app.skewX = 0.f;
     app.stretchY = std::numeric_limits<float>::quiet_NaN();
     assert(!makeLayerTransform(app, 1220, 2656, transform));
     assert(!makeLayerTransform(islandFrame, 0, 2656, transform));
-    std::puts("Layer transform passed bottom cropping, rotation, island reveal and invalid input");
+    std::puts("Layer transform passed bottom cropping, rotation, shear, island reveal and invalid input");
 }

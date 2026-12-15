@@ -12,6 +12,7 @@ struct MotionConfig {
     float timeScale{1.f};
     bool spring{}, nativeAlpha{}, deferExpand{};
     float initialBlur{1.f};
+    bool cardTilt{true};
 };
 
 // All lengths are in logical display pixels. No SurfaceControl or Android clock

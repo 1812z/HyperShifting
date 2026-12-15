@@ -29,6 +29,7 @@ struct Graphics {
     void (*setScale)(void*, float, float);
     void (*rotate)(void*, float);
     void (*translate)(void*, float, float);
+    void (*setValues)(void*, const float*);
     void (*setRadii)(void*, const void*, const float*);
 };
 
@@ -269,9 +270,18 @@ bool writeLayer(void* transaction, uint8_t* data, const Layer& layer, const Wind
     }
     LayerTransform transform;
     if (!makeLayerTransform(frame, layer.sourceWidth, layer.sourceHeight, transform)) return false;
-    graphics.setScale(layer.matrix, transform.scaleX, transform.scaleY);
-    if (frame.rotationDeg != 0.f) graphics.rotate(layer.matrix, frame.rotationDeg);
-    graphics.translate(layer.matrix, transform.tx, transform.ty);
+    if (graphics.setValues) {
+        const float values[9] = {
+            transform.m00, transform.m01, transform.tx,
+            transform.m10, transform.m11, transform.ty,
+            0.f, 0.f, 1.f,
+        };
+        graphics.setValues(layer.matrix, values);
+    } else {
+        graphics.setScale(layer.matrix, transform.scaleX, transform.scaleY);
+        if (frame.rotationDeg != 0.f) graphics.rotate(layer.matrix, frame.rotationDeg);
+        graphics.translate(layer.matrix, transform.tx, transform.ty);
+    }
     write(data, kHasCrop, uint32_t{1});
     write(data, kCrop, transform.crop);
     if (!nativeAlpha) {
@@ -391,6 +401,11 @@ bool installFrameHook(uint8_t* base) {
     FreeNativeSymbolResolver(resolver);
     if (!ready || InstallInlineHook(base + entry, reinterpret_cast<void*>(applyParams),
                                     &originalApply) != kHookSuccess) return false;
+    if (auto* gfx = NewNativeSymbolResolver("libhyper_os_graphics_public.so", nullptr)) {
+        graphics.setValues = reinterpret_cast<decltype(graphics.setValues)>(
+                LookupNativeSymbol(gfx, "RustMatrix_set_values", false, nullptr));
+        FreeNativeSymbolResolver(gfx);
+    }
     if (auto* ui = NewNativeSymbolResolver("libhyper_os_ui_public.so", nullptr)) {
         ElementOrder order{};
         order.setRelativeLayer = reinterpret_cast<decltype(order.setRelativeLayer)>(
@@ -404,8 +419,9 @@ bool installFrameHook(uint8_t* base) {
             elementOrder = order;
         }
     }
-    __android_log_print(ANDROID_LOG_INFO, "IslandAnim", "apply_params resolved at 0x%" PRIxPTR " zOrder=%d",
-                        entry, elementOrder.setRelativeLayer != nullptr);
+    __android_log_print(ANDROID_LOG_INFO, "IslandAnim",
+                        "apply_params resolved at 0x%" PRIxPTR " zOrder=%d skew=%d",
+                        entry, elementOrder.setRelativeLayer != nullptr, graphics.setValues != nullptr);
     return true;
 }
 

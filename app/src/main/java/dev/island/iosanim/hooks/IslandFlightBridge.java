@@ -43,7 +43,7 @@ final class IslandFlightBridge {
     private static final int CUTOUT = 0x484F4C45;
     private static final int BLUR = 0x424C5552;
     private static final int VERSION = 1;
-    private static final int SPRING = 1, NATIVE_ALPHA = 2, LOG = 4, DEFER_EXPAND = 8;
+    private static final int SPRING = 1, NATIVE_ALPHA = 2, LOG = 4, DEFER_EXPAND = 8, NO_CARD_TILT = 16;
 
     private record Target(String packageName, Rect rect, long requestedAt, Object pluginController) {}
     private record SeedGeometry(String packageName, Rect target, Rect hole, long updatedAt) {}
@@ -467,6 +467,9 @@ final class IslandFlightBridge {
             flags |= DEFER_EXPAND;
         }
         if (prefs.getBoolean(IslandPrefs.KEY_LOGGING, IslandPrefs.DEFAULT_LOGGING)) flags |= LOG;
+        if (!prefs.getBoolean(IslandPrefs.KEY_CARD_TILT, IslandPrefs.DEFAULT_CARD_TILT)) {
+            flags |= NO_CARD_TILT;
+        }
         int pillWidth = target.width(), pillHeight = target.height();
         if (prefs.getInt(IslandPrefs.KEY_TARGET_MODE, IslandPrefs.DEFAULT_TARGET_MODE) == IslandPrefs.TARGET_IOS_PILL) {
             IosProfile profile = IosProfile.load();

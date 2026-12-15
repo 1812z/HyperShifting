@@ -29,7 +29,7 @@ struct Cutout {
     int32_t magic, cx, cy, width, height;
 };
 static_assert(sizeof(Cutout) == 20);
-constexpr int32_t kSpring = 1, kNativeAlpha = 2, kLog = 4, kDeferExpand = 8;
+constexpr int32_t kSpring = 1, kNativeAlpha = 2, kLog = 4, kDeferExpand = 8, kNoCardTilt = 16;
 constexpr transaction_code_t kExpandTrigger = 0x00495345;
 constexpr int32_t kExpandMagic = 0x49534c45;
 constexpr int32_t kModeExpandNative = 0;
@@ -86,7 +86,7 @@ bool readConfig(const AParcel* parcel, MotionConfig& config, bool& log) {
     Reply r{};
     if (AParcel_marshal(parcel, reinterpret_cast<uint8_t*>(&r), size - length, length) != STATUS_OK ||
         r.magic != 0x49534c44 || r.version != 1 ||
-        (r.flags & ~(kSpring | kNativeAlpha | kLog | kDeferExpand)) ||
+        (r.flags & ~(kSpring | kNativeAlpha | kLog | kDeferExpand | kNoCardTilt)) ||
         r.screenWidth < 320 || r.screenWidth >= r.screenHeight || r.screenHeight > 16384 ||
         r.left < 0 || r.top < 0 || r.right > r.screenWidth || r.bottom > r.screenHeight / 4 ||
         r.left >= r.right || r.top >= r.bottom || r.right - r.left < r.bottom - r.top ||
@@ -131,6 +131,7 @@ bool readConfig(const AParcel* parcel, MotionConfig& config, bool& log) {
     config.spring = r.flags & kSpring;
     config.nativeAlpha = r.flags & kNativeAlpha;
     config.deferExpand = (r.flags & kDeferExpand) && !config.nativeAlpha;
+    config.cardTilt = (r.flags & kNoCardTilt) == 0;
     log = r.flags & kLog;
     return true;
 }

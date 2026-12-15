@@ -133,10 +133,20 @@ WindowFrame Motion::appAt(float time) const {
     const float baseTop = mix(start_.top, holeTop, smooth(.06f, .65f, u));
     const float top = std::max(baseTop, mix(baseTop, detachTop, detachWeight * (1.f - smooth(.44f, .65f, u))));
 
-    const float tiltAngle = -8.0f * side_;
-    const float tiltWeight = smooth(0.f, .20f, u) * (1.f - smooth(.58f, .92f, u));
-    const float rotation = start_.rotationDeg * (1.f - smooth(0.f, .40f, u)) + tiltAngle * tiltWeight;
-    const float centerX = topCenterX - height * .5f * std::sin(rotation * 0.01745329252f);
+    float rotation = start_.rotationDeg * (1.f - smooth(0.f, .40f, u));
+    float skewX = 0.f;
+    float topDx = height * .5f * std::sin(rotation * 0.01745329252f);
+    float topPin = 1.f;
+    if (c.cardTilt && side_ != 0.f) {
+        const float shapedSide = std::copysign(std::pow(std::abs(side_), .60f), side_);
+        const float genieWeight = smooth(.05f, .34f, u) * (1.f - smooth(.58f, .90f, u));
+        rotation += -6.0f * shapedSide * genieWeight;
+        skewX = .28f * shapedSide * genieWeight;
+        const float angle = rotation * 0.01745329252f;
+        topDx = (std::sin(angle) - std::cos(angle) * skewX) * height * .5f;
+        topPin = smooth(.12f, .45f, u);
+    }
+    const float centerX = topCenterX - topPin * topDx;
 
     // Scale the handoff corners with the card. Only round off the last, occluded
     // slice once both axes are close to the cutout, also on a reversed open.
@@ -151,7 +161,8 @@ WindowFrame Motion::appAt(float time) const {
     const float handoffAlpha = mix(start_.alpha, 1.f, smooth(0.f, kHandoffFraction, u));
     const float fadeOut = 1.f - smooth(.74f, .96f, u);
     const float alpha = handoffAlpha * fadeOut;
-    return {centerX - width * .5f, top, width, height, radius, alpha, rotation, anchor, 0.f, stretch};
+    return {centerX - width * .5f, top, width, height, radius, alpha, rotation, anchor, 0.f, stretch,
+            skewX};
 }
 
 WindowFrame Motion::islandAt(float time) const {
@@ -244,6 +255,7 @@ FlightFrame Motion::sample(float elapsedMs, float originalAlpha) const {
             pill.height = mix(app.height, pill.height, blend);
             pill.radius = mix(app.radius, pill.radius, blend);
             pill.rotationDeg = mix(app.rotationDeg, 0.f, blend);
+            pill.skewX = mix(app.skewX, 0.f, blend);
             pill.contentWidth = 0.f;
             pill.stretchY = 1.f;
             pill.alpha = std::max(1.f - app.alpha, pill.alpha * blend);

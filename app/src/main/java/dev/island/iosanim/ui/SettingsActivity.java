@@ -74,6 +74,7 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
         addSlider("胶囊高度", IslandPrefs.KEY_PILL_HEIGHT_DP, profile.pillHeightDp, 20f, 80f, 1f, "dp");
         addChoice("透明度", IslandPrefs.KEY_ALPHA_MODE, IslandPrefs.DEFAULT_ALPHA_MODE,
                 new String[]{"iOS（收拢末段再淡出）", "HyperOS 原生"});
+        addCheck("卡片倾斜效果（类神奇效果）", IslandPrefs.KEY_CARD_TILT, IslandPrefs.DEFAULT_CARD_TILT);
         addCheck("输出调试日志", IslandPrefs.KEY_LOGGING, IslandPrefs.DEFAULT_LOGGING);
 
         ModuleApplication.addListener(this);

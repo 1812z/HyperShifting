@@ -204,11 +204,53 @@ void checkHandoff() {
         }
     }
 }
+
+void checkCardTiltToggle() {
+    MotionConfig onConfig{1220, 2656, {363, 29, 441, 106}, 441, 106, 610, 82, 74, 74,
+                          1.f, false, false, true, 1.f, true};
+    const WindowFrame rightStart{800, 1100, 360, 780, 70, 1};
+    const WindowFrame leftStart{60, 1100, 360, 780, 70, 1};
+
+    Motion rightTilt, leftTilt, disabledTilt;
+    rightTilt.begin(onConfig, rightStart);
+    leftTilt.begin(onConfig, leftStart);
+
+    float maxRightSkew = 0.f, minRightRot = 0.f;
+    float minLeftSkew = 0.f, maxLeftRot = 0.f;
+    const float dur = rightTilt.durationMs();
+    for (int i = 1; i < 40; ++i) {
+        const float ms = dur * i / 40.f;
+        const auto rf = rightTilt.sample(ms, 1);
+        const auto lf = leftTilt.sample(ms, 1);
+        LayerTransform rt, lt;
+        assert(makeLayerTransform(rf.app, 1220, 2656, rt));
+        assert(makeLayerTransform(lf.app, 1220, 2656, lt));
+        maxRightSkew = std::max(maxRightSkew, rf.app.skewX);
+        minRightRot = std::min(minRightRot, rf.app.rotationDeg);
+        minLeftSkew = std::min(minLeftSkew, lf.app.skewX);
+        maxLeftRot = std::max(maxLeftRot, lf.app.rotationDeg);
+    }
+    assert(maxRightSkew > .20f && minRightRot < -4.f);
+    assert(minLeftSkew < -.20f && maxLeftRot > 4.f);
+    const auto settledRight = rightTilt.sample(dur - 1.f, 1);
+    assert(std::abs(settledRight.app.skewX) < .01f &&
+           std::abs(settledRight.app.rotationDeg) < .1f &&
+           std::abs(center(settledRight.app) - onConfig.holeX) < 1.5f);
+
+    MotionConfig offConfig = onConfig;
+    offConfig.cardTilt = false;
+    disabledTilt.begin(offConfig, rightStart);
+    for (int i = 0; i <= 40; ++i) {
+        const auto frame = disabledTilt.sample(dur * i / 40.f, 1);
+        assert(frame.app.skewX == 0.f && frame.app.rotationDeg == 0.f);
+    }
+}
 }  // namespace
 
 int main() {
     checkReference();
     checkDisplayBlurAndCorners();
     checkHandoff();
-    std::puts("Motion passed reference landmarks, handoff geometry, reversal and slow playback");
+    checkCardTiltToggle();
+    std::puts("Motion passed reference landmarks, handoff geometry, tilt toggle, reversal and slow playback");
 }
