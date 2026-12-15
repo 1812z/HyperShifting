@@ -104,6 +104,11 @@ final class IslandTransitionMotionHook {
                 installed.add(host.api().hook(resolved.bgOnDrawMethod)
                         .setId("island_metaball_stroke")
                         .intercept(this::onBackgroundDraw));
+                if (resolved.splitApi.updaterView != null && resolved.splitApi.updateContainer != null) {
+                    installed.add(host.api().hook(resolved.splitApi.updateContainer)
+                            .setId("island_split_container_frame")
+                            .intercept(resolved.splitApi::onContainerUpdate));
+                }
                 if (resolved.splitApi.updaterView != null && resolved.splitApi.updateBigIsland != null
                         && resolved.splitApi.updateSmallIsland != null) {
                     installed.add(host.api().hook(resolved.splitApi.updateBigIsland)
@@ -386,23 +391,22 @@ final class IslandTransitionMotionHook {
                 if (splitLeadIn != null && splitLeadIn.window == chain.getThisObject()) {
                     splitLeadIn.draw(canvas);
                 }
+                WindowState ws = windowStates.get(chain.getThisObject());
+                SplitPlayback split = ws == null ? null : ws.split;
+                if (split != null && split.presentedMain != null
+                        && renderer.drawSplit(canvas, split.fusion, split.presentedMain, split.presentedSmall)
+                        && !loggedFirstDraw) {
+                    loggedFirstDraw = true;
+                    host.log(Log.INFO, "Metaball GPU shader draw verified", null);
+                }
             }
         }
         Object result = chain.proceed();
         if (chain.getArg(0) instanceof Canvas canvas) {
             synchronized (stateLock) {
                 WindowState ws = windowStates.get(chain.getThisObject());
-                SplitPlayback split = ws == null ? null : ws.split;
-                if (split != null && split.fusion.active) {
-                    if (!renderer.draw(canvas, split.fusion)) {
-                        split.restoreBackgrounds();
-                    } else if (!loggedFirstDraw) {
-                        loggedFirstDraw = true;
-                        host.log(Log.INFO, "Metaball GPU shader draw verified", null);
-                    }
-                }
                 SingleSeedOverlay seed = ws == null ? null : ws.seed;
-                if (seed != null && split == null && ws.single == null) {
+                if (seed != null && ws.split == null && ws.single == null) {
                     seed.draw(canvas);
                 }
             }
@@ -415,8 +419,11 @@ final class IslandTransitionMotionHook {
         synchronized (stateLock) {
             for (WindowState ws : windowStates.values()) {
                 SplitPlayback split = ws.split;
-                if (split != null && split.fusion.active
-                        && (view == split.mainBg.stroke || view == split.smallBg.stroke)) return null;
+                if (split != null && split.presentedMain != null) {
+                    for (Background background : split.backgrounds) {
+                        if (view == background.stroke) return null;
+                    }
+                }
             }
         }
         return chain.proceed();
@@ -950,10 +957,12 @@ final class IslandTransitionMotionHook {
         final boolean demoting, wasSkippingDraw, desktopHandoff, horizontalFollow;
         final long startMs;
 
-        final Background mainBg, smallBg;
+        final SplitApi api;
+        final List<Background> backgrounds = new ArrayList<>(4);
         final IslandMetaballMath.SplitBridge bridge = new IslandMetaballMath.SplitBridge();
         IslandMetaballMath.FusionState fusion = IslandMetaballMath.FusionState.INACTIVE;
         IslandSplitMotion.DesktopContinuation continuation;
+        PillRect presentedMain, presentedSmall;
         boolean loggedFusionGeometry;
         boolean drewFrame;
 
@@ -962,8 +971,13 @@ final class IslandTransitionMotionHook {
                 boolean demoting, float outgoingAlpha, float splitSide, float scale, long startMs,
                 boolean desktopHandoff, boolean horizontalFollow, SplitLeadIn preview)
                 throws Exception {
-            mainBg = new Background(sym, main);
-            smallBg = new Background(sym, small);
+            api = sym.splitApi;
+            addBackground(sym, main);
+            addBackground(sym, small);
+            if (sym.mGetFakeView != null) {
+                if (sym.mGetFakeView.invoke(main) instanceof View fake) addBackground(sym, fake);
+                if (sym.mGetFakeView.invoke(small) instanceof View fake) addBackground(sym, fake);
+            }
             wasSkippingDraw = window.willNotDraw();
             this.ws = ws;
             this.window = window;
@@ -984,6 +998,13 @@ final class IslandTransitionMotionHook {
             this.preview = preview;
         }
 
+        private void addBackground(PluginSymbols sym, View view) throws Exception {
+            for (Background background : backgrounds) {
+                if (background.view == view) return;
+            }
+            backgrounds.add(new Background(sym, view));
+        }
+
         @Override public boolean onPreDraw() {
             synchronized (stateLock) {
                 if (ws.split != this) return true;
@@ -991,7 +1012,7 @@ final class IslandTransitionMotionHook {
                     PluginSymbols sym = symbols;
                     long now = SystemClock.uptimeMillis();
                     float elapsedMs = now - startMs;
-                    if (sym == null || !isFeatureEnabled() || !renderer.isAvailable()) {
+                    if (sym == null || !isFeatureEnabled()) {
                         finish();
                         return true;
                     }
@@ -1032,6 +1053,11 @@ final class IslandTransitionMotionHook {
                     PillRect smallFrame = continuation == null ? frame.small
                             : IslandSplitMotion.desktopSmall(ms, mainFrame, preview.end, preview.extension,
                                     frame, release);
+                    if (presentedMain == null) {
+                        for (Background background : backgrounds) api.ownBackground(background);
+                    }
+                    presentedMain = mainFrame;
+                    presentedSmall = smallFrame;
                     float mainTx = frame.impactDx * 0.85f * release;
                     float mainTy = frame.impactDy * release;
                     float areaFollow = horizontalFollow && Math.abs(splitSide) > 1e-3f
@@ -1061,12 +1087,8 @@ final class IslandTransitionMotionHook {
                         host.log(Log.INFO, "Island split fusion geometry active k="
                                 + Math.round(fusion.k), null);
                     }
-                    if (fusion.active) {
-                        mainBg.hide();
-                        smallBg.hide();
-                    } else {
-                        restoreBackgrounds();
-                    }
+                    // Keep the same background owner after pinch-off while both edges settle.
+                    for (Background background : backgrounds) background.hide();
                     window.postInvalidateOnAnimation();
                 } catch (Throwable error) {
                     host.log(Log.WARN, "Island split frame failed", error);
@@ -1084,7 +1106,7 @@ final class IslandTransitionMotionHook {
             if (observer.isAlive()) observer.removeOnPreDrawListener(this);
             window.removeOnAttachStateChangeListener(this);
             if (ws.seed == null && ws.single == null) windowStates.remove(window);
-            restoreBackgrounds();
+            for (Background background : backgrounds) api.releaseBackground(background);
             if (wasSkippingDraw && ws.seed == null) window.setWillNotDraw(true);
             window.invalidate();
             PluginSymbols sym = symbols;
@@ -1104,12 +1126,6 @@ final class IslandTransitionMotionHook {
                     host.log(Log.WARN, "Island split restore failed", error);
                 }
             }
-        }
-
-        void restoreBackgrounds() {
-            fusion = IslandMetaballMath.FusionState.INACTIVE;
-            mainBg.restore();
-            smallBg.restore();
         }
 
         @Override public void onViewDetachedFromWindow(View view) {
@@ -1322,11 +1338,12 @@ final class IslandTransitionMotionHook {
     private record PendingSplitImpact(String pkg, float side, long timeMs, boolean handoff, boolean early) {}
 
     private static final class Background {
-        final View container, stroke;
+        final View view, container, stroke;
         Drawable hidden;
         int originalAlpha;
 
         Background(PluginSymbols sym, View view) throws Exception {
+            this.view = view;
             container = (View) sym.mGetContainer.invoke(view);
             stroke = (View) sym.mGetBackgroundView.invoke(view);
         }
@@ -1334,20 +1351,25 @@ final class IslandTransitionMotionHook {
         void hide() {
             Drawable current = container == null ? null : container.getBackground();
             if (current != hidden) {
-                restore();
+                restoreDrawable();
                 if (current != null) {
                     hidden = current.mutate();
                     originalAlpha = hidden.getAlpha();
                 }
             }
-            if (hidden != null) hidden.setAlpha(0);
-            if (stroke != null) stroke.invalidate();
+            if (hidden != null && hidden.getAlpha() != 0) {
+                originalAlpha = hidden.getAlpha();
+                hidden.setAlpha(0);
+            }
         }
 
-        void restore() {
+        void restoreDrawable() {
             if (hidden == null) return;
             hidden.setAlpha(originalAlpha);
             hidden = null;
+        }
+
+        void invalidateStroke() {
             if (stroke != null) stroke.invalidate();
         }
     }
@@ -1401,9 +1423,10 @@ final class IslandTransitionMotionHook {
     /** Use a fresh plugin snapshot for presentation only. Folme owns the actual end state. */
     private static final class SplitApi {
         final Method bigRect, snapshot, restore, update;
-        final Method updateBigIsland, updateSmallIsland;
+        final Method updateBigIsland, updateSmallIsland, updateContainer;
         final Field updaterView;
         private final IdentityWeakMap<Object> contentFrames = new IdentityWeakMap<>();
+        private final IdentityWeakMap<WeakReference<Background>> backgrounds = new IdentityWeakMap<>();
         final Field updater;
         final Field x, y, alpha, left, right, top, bottom, bigAlpha, bigBlur, bigScale;
         final Field bigAreaLeft, bigAreaRight;
@@ -1416,6 +1439,7 @@ final class IslandTransitionMotionHook {
             restore = PluginSymbols.accessibleMethod(delegate, "scheduleUpdate");
             updater = PluginSymbols.accessibleField(delegate, "propertyUpdater");
             update = PluginSymbols.accessibleMethod(updaterClass, "update", props);
+            updateContainer = PluginSymbols.optionalMethod(updaterClass, "updateContainer", props);
             updateBigIsland = PluginSymbols.optionalMethod(updaterClass, "updateBigIsland", props);
             updateSmallIsland = PluginSymbols.optionalMethod(updaterClass, "updateSmallIsland", props);
             updaterView = PluginSymbols.optionalField(updaterClass, "view");
@@ -1442,6 +1466,33 @@ final class IslandTransitionMotionHook {
             Object frame = contentFrames.get(updaterView.get(chain.getThisObject()));
             return frame == null || frame == chain.getArg(0)
                     ? chain.proceed() : chain.proceed(new Object[]{frame});
+        }
+
+        Object onContainerUpdate(XposedInterface.Chain chain) throws Throwable {
+            Object view = updaterView.get(chain.getThisObject());
+            WeakReference<Background> ref = backgrounds.get(view);
+            Background background = ref == null ? null : ref.get();
+            if (background == null) return chain.proceed();
+            Object presented = contentFrames.get(view);
+            // Native callbacks continue, but their clip and drawable cannot replace our frame.
+            if (presented != null && presented != chain.getArg(0)) return null;
+            Object result = chain.proceed();
+            if (backgrounds.get(view) == ref) background.hide();
+            return result;
+        }
+
+        void ownBackground(Background background) {
+            backgrounds.put(background.view, new WeakReference<>(background));
+            background.hide();
+            background.invalidateStroke();
+        }
+
+        void releaseBackground(Background background) {
+            WeakReference<Background> ref = backgrounds.get(background.view);
+            if (ref == null || ref.get() != background) return;
+            backgrounds.remove(background.view);
+            background.restoreDrawable();
+            background.invalidateStroke();
         }
 
         void releaseContentFrame(View view) {
