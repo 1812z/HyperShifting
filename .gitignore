@@ -1,6 +1,7 @@
 # Build outputs and local signing material
 build/
 .gradle/
+.kotlin/
 .cxx/
 local.properties
 keystore.properties

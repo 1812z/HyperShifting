@@ -3,6 +3,7 @@ package dev.island.iosanim.ui;
 import android.app.Activity;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.os.Build;
 import android.os.Bundle;
 import android.util.TypedValue;
 import android.view.View;
@@ -35,6 +36,7 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
 
     private LinearLayout root;
     private TextView status;
+    private CheckBox miniWindow;
     private XposedService boundService;
     private SharedPreferences preferences;
     private final Map<String, Consumer<Object>> controls = new HashMap<>();
@@ -65,6 +67,10 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
         addCheck("启用模块", IslandPrefs.KEY_ENABLED, IslandPrefs.DEFAULT_ENABLED);
         addChoice("曲线来源", IslandPrefs.KEY_PROFILE, IslandPrefs.DEFAULT_PROFILE,
                 new String[]{"iOS 实测曲线", "iOS 弹簧拟合", "HyperOS 原生"});
+        if (Build.VERSION.SDK_INT >= 37) {
+            miniWindow = addCheck(getString(R.string.mini_window_entry), IslandPrefs.KEY_MINI_WINDOW_ENABLED,
+                    IslandPrefs.DEFAULT_MINI_WINDOW_ENABLED);
+        }
         addSlider(getString(R.string.desktop_duration_scale), IslandPrefs.KEY_DESKTOP_DURATION_SCALE,
                 IslandPrefs.DEFAULT_DURATION_SCALE, 0.5f, 2.0f, 0.05f, "×");
         addSlider(getString(R.string.island_duration_scale), IslandPrefs.KEY_ISLAND_DURATION_SCALE,
@@ -121,13 +127,13 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
                 status.setText("读取 LSPosed 配置失败，当前显示默认值。");
             }
         }
-        refresh(null);
         for (int i = 0; i < root.getChildCount(); i++) {
             View child = root.getChildAt(i);
             if (child != status) {
                 child.setEnabled(preferences != null);
             }
         }
+        refresh(null);
     }
 
     private void refresh(String key) {
@@ -137,6 +143,14 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
         } else {
             Consumer<Object> restore = controls.get(key);
             if (restore != null) restore.accept(values.get(key));
+        }
+        if (miniWindow != null) {
+            Object enabled = values.get(IslandPrefs.KEY_ENABLED);
+            Object profile = values.get(IslandPrefs.KEY_PROFILE);
+            miniWindow.setEnabled(canEdit()
+                    && (enabled instanceof Boolean saved ? saved : IslandPrefs.DEFAULT_ENABLED)
+                    && IslandPrefs.supportsMiniWindowProfile(
+                            profile instanceof Integer saved ? saved : IslandPrefs.DEFAULT_PROFILE));
         }
     }
 
@@ -161,7 +175,7 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
         root.addView(view);
     }
 
-    private void addCheck(String text, String key, boolean fallback) {
+    private CheckBox addCheck(String text, String key, boolean fallback) {
         CheckBox box = new CheckBox(this);
         box.setText(text);
         controls.put(key, value -> box.setChecked(value instanceof Boolean checked ? checked : fallback));
@@ -169,6 +183,7 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
             if (canEdit()) preferences.edit().putBoolean(key, box.isChecked()).apply();
         });
         root.addView(box);
+        return box;
     }
 
     private void addChoice(String text, String key, int fallback, String[] options) {

@@ -64,4 +64,15 @@ public final class IslandSplitTriggerTest {
         assertFalse(IslandSplitTrigger.keepsSmallPlayback("SmallIslandToExpanded"));
         assertFalse(IslandSplitTrigger.keepsSmallPlayback("SmallIslandToHidden"));
     }
+
+    @Test
+    public void miniWindowCanArriveDirectlyOrDemoteThePreviousBigIsland() {
+        assertTrue(IslandSplitTrigger.isMiniWindowReturn("MiniWindowToBigIsland"));
+        assertTrue(IslandSplitTrigger.isMiniWindowReturn("MiniWindowToSmallIsland"));
+        assertFalse(IslandSplitTrigger.isMiniWindowReturn("MiniWindowToHidden"));
+        assertTrue(IslandSplitTrigger.matches("MiniWindowToBigIsland", "BigIslandToSmallIsland", 16));
+        assertTrue(IslandSplitTrigger.matches("BigIslandChanged", "MiniWindowToSmallIsland", 16));
+        assertFalse(IslandSplitTrigger.matches("MiniWindowToBigIsland", "BigIslandToSmallIsland", 200));
+        assertFalse(IslandSplitTrigger.isDirectArrival("MiniWindowToHidden"));
+    }
 }

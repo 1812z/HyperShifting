@@ -114,6 +114,10 @@ final class IslandFlightBridge {
         installPluginLifecycleHooks(pluginControllerClass);
     }
 
+    void setMiniWindowAvailable(boolean available) {
+        transitionHook.setMiniWindowAvailable(available);
+    }
+
     private boolean installHomeCompletionGuard(Class<?> controllerClass) {
         try {
             Method callback = controllerClass.getDeclaredMethod("onDynamicPluginCallback",
@@ -275,7 +279,7 @@ final class IslandFlightBridge {
             return chain.proceed();
         }
         String event = chain.getArg(0) instanceof String s ? s : null;
-        boolean isFreeform = Boolean.TRUE.equals(chain.getArg(1));
+        if (Boolean.TRUE.equals(chain.getArg(1))) return chain.proceed();
         boolean isInterrupted = Boolean.TRUE.equals(chain.getArg(2));
         Bundle request = chain.getArg(3) instanceof Bundle b ? b : null;
         String pkg = request == null ? null : request.getString("packageName");
@@ -284,7 +288,7 @@ final class IslandFlightBridge {
             coordinator.onRequestClosePosition(pkg);
             mainHandler.post(() -> transitionHook.clearPendingSingleAppear(pkg));
             Object result = chain.proceed();
-            if (isFreeform || isInterrupted) return result;
+            if (isInterrupted) return result;
             try {
                 Bundle position = result instanceof Bundle bundle ? bundle : null;
                 Rect rect = position == null ? null : position.getParcelable("position", Rect.class);
@@ -305,7 +309,7 @@ final class IslandFlightBridge {
         }
 
         if ("close_app_start".equals(event)) {
-            if (!isFreeform && !isInterrupted && pkg != null && !pkg.isEmpty()) {
+            if (!isInterrupted && pkg != null && !pkg.isEmpty()) {
                 Bundle copy = request == null ? null : new Bundle(request);
                 if (coordinator.captureStart(pkg, chain.getThisObject(), copy)) {
                     return null;
@@ -315,7 +319,7 @@ final class IslandFlightBridge {
         }
 
         if ("close_app_end".equals(event)) {
-            if (!isFreeform && pkg != null && !pkg.isEmpty()) {
+            if (pkg != null && !pkg.isEmpty()) {
                 Bundle end = !isInterrupted && !request.getBoolean("ignore") ? new Bundle(request) : null;
                 if (end == null) coordinator.onInterrupt(pkg);
                 else if (coordinator.onCloseEnd(pkg, end)) return null;
@@ -440,7 +444,7 @@ final class IslandFlightBridge {
         int mode = prefs.getInt(IslandPrefs.KEY_PROFILE, IslandPrefs.DEFAULT_PROFILE);
         if (mode != IslandPrefs.PROFILE_TABLE && mode != IslandPrefs.PROFILE_SPRING) return null;
         float duration = IslandPrefs.readDurationScale(prefs, IslandPrefs.KEY_DESKTOP_DURATION_SCALE);
-        if (prefs.getInt(IslandPrefs.KEY_ALPHA_MODE, IslandPrefs.DEFAULT_ALPHA_MODE) == IslandPrefs.ALPHA_NATIVE) {
+        if (IslandPrefs.nativeAlpha(prefs)) {
             return null;
         }
         boolean logging = prefs.getBoolean(IslandPrefs.KEY_LOGGING, IslandPrefs.DEFAULT_LOGGING);
@@ -515,7 +519,7 @@ final class IslandFlightBridge {
         seedWidth = Math.min(seedWidth, maxSeedWidth);
         seedHeight = Math.min(seedHeight, Math.min(seedWidth, target.height()));
         int flags = mode == IslandPrefs.PROFILE_SPRING ? SPRING : 0;
-        if (prefs.getInt(IslandPrefs.KEY_ALPHA_MODE, IslandPrefs.DEFAULT_ALPHA_MODE) == IslandPrefs.ALPHA_NATIVE) {
+        if (IslandPrefs.nativeAlpha(prefs)) {
             flags |= NATIVE_ALPHA;
         } else if (deferExpand) {
             flags |= DEFER_EXPAND;
@@ -531,10 +535,9 @@ final class IslandFlightBridge {
         // tail with AParcel_marshal, without moving the status reader's cursor. See flight.cpp.
         // Prepend the optional cutout information. A still-running 0.2 launcher
         // can read its original twelve words during a SystemUI hot reload.
-        float blur = prefs.getFloat(IslandPrefs.KEY_INITIAL_BLUR, IslandPrefs.DEFAULT_INITIAL_BLUR);
-        if (!(blur >= 0 && blur <= IslandPrefs.MAX_INITIAL_BLUR)) blur = IslandPrefs.DEFAULT_INITIAL_BLUR;
+        int blur = IslandPrefs.readInitialBlur(prefs);
         int position = IslandPrefs.readSeedPositionPercent(prefs);
-        int[] words = {SEED_POSITION, position, BLUR, Math.round(blur), CUTOUT, cx, cy, seedWidth, seedHeight,
+        int[] words = {SEED_POSITION, position, BLUR, blur, CUTOUT, cx, cy, seedWidth, seedHeight,
                 MAGIC, VERSION, flags, display.width(), display.height(), target.left,
                 target.top, target.right, target.bottom, Math.round(duration * 1000f), pillWidth, pillHeight};
         int originalSize = reply.dataSize();
@@ -556,7 +559,7 @@ final class IslandFlightBridge {
         if ((flags & LOG) != 0) {
             host.log(Log.INFO, "Home close target " + target.toShortString()
                     + " hole=" + cx + "," + cy + " seed=" + seedWidth + "x" + seedHeight
-                    + " defer=" + wroteDefer + " blur=" + Math.round(blur) + "%"
+                    + " defer=" + wroteDefer + " blur=" + blur + "%"
                     + " previewAt=" + position + "% small=" + flight.small, null);
         }
         return wroteDefer;

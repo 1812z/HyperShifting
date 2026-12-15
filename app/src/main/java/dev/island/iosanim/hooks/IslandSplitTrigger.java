@@ -11,8 +11,16 @@ final class IslandSplitTrigger {
     }
 
     static boolean isMain(String event) {
+        return isBigArrival(event) || "BigIslandChanged".equals(event);
+    }
+
+    static boolean isBigArrival(String event) {
         return "AppExpandedToBigIsland".equals(event) || "InitToBigIsland".equals(event)
-                || "BigIslandChanged".equals(event);
+                || "MiniWindowToBigIsland".equals(event);
+    }
+
+    static boolean isMiniWindowReturn(String event) {
+        return "MiniWindowToBigIsland".equals(event) || "MiniWindowToSmallIsland".equals(event);
     }
 
     static boolean matches(String main, String next, long elapsedMs) {
@@ -20,13 +28,14 @@ final class IslandSplitTrigger {
         // ExpandedToBigIsland also emits BigIslandToSmallIsland when closing a card.
         // AppExpanded is a different state, used when returning from a full-screen app.
         if ("BigIslandToSmallIsland".equals(next)) {
-            return "AppExpandedToBigIsland".equals(main) || "InitToBigIsland".equals(main);
+            return isBigArrival(main);
         }
         return "BigIslandChanged".equals(main) && isDirectArrival(next);
     }
 
     static boolean isDirectArrival(String event) {
-        return "AppExpandedToSmallIsland".equals(event) || "InitToSmallIsland".equals(event);
+        return "AppExpandedToSmallIsland".equals(event) || "InitToSmallIsland".equals(event)
+                || "MiniWindowToSmallIsland".equals(event);
     }
 
     static boolean keepsSmallPlayback(String event) {

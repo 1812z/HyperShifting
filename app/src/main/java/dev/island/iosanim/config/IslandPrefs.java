@@ -17,6 +17,8 @@ public final class IslandPrefs {
     public static final int PROFILE_SPRING = 1;
     public static final int PROFILE_NATIVE = 2;
     public static final int DEFAULT_PROFILE = PROFILE_TABLE;
+    public static final String KEY_MINI_WINDOW_ENABLED = "mini_window_enabled";
+    public static final boolean DEFAULT_MINI_WINDOW_ENABLED = false;
 
     // The original setting follows the app window. Island motion starts at its own default.
     public static final String KEY_DESKTOP_DURATION_SCALE = "duration_scale";
@@ -57,6 +59,27 @@ public final class IslandPrefs {
 
     public static final String KEY_LOGGING = "logging";
     public static final boolean DEFAULT_LOGGING = true;
+
+    public static boolean miniWindowEnabled(SharedPreferences preferences) {
+        if (preferences == null || !preferences.getBoolean(KEY_ENABLED, DEFAULT_ENABLED)
+                || !preferences.getBoolean(KEY_MINI_WINDOW_ENABLED, DEFAULT_MINI_WINDOW_ENABLED)) {
+            return false;
+        }
+        return supportsMiniWindowProfile(preferences.getInt(KEY_PROFILE, DEFAULT_PROFILE));
+    }
+
+    public static boolean supportsMiniWindowProfile(int profile) {
+        return profile == PROFILE_TABLE || profile == PROFILE_SPRING;
+    }
+
+    public static int readInitialBlur(SharedPreferences preferences) {
+        float blur = preferences.getFloat(KEY_INITIAL_BLUR, DEFAULT_INITIAL_BLUR);
+        return Math.round(blur >= 0 && blur <= MAX_INITIAL_BLUR ? blur : DEFAULT_INITIAL_BLUR);
+    }
+
+    public static boolean nativeAlpha(SharedPreferences preferences) {
+        return preferences.getInt(KEY_ALPHA_MODE, DEFAULT_ALPHA_MODE) == ALPHA_NATIVE;
+    }
 
     public static float readDurationScale(SharedPreferences preferences, String key) {
         float scale = preferences == null ? DEFAULT_DURATION_SCALE

@@ -19,7 +19,7 @@ public final class IslandAnimModule extends XposedModule {
 
     private volatile boolean systemUiProcess;
     private volatile ClassLoader systemUiLoader;
-    private SystemUiIslandRuntime runtime;
+    private volatile SystemUiIslandRuntime runtime;
 
     private final SystemUiIslandRuntime.Host host = new SystemUiIslandRuntime.Host() {
         @Override
@@ -81,6 +81,8 @@ public final class IslandAnimModule extends XposedModule {
 
     @Override
     public boolean onHotReloading(XposedModuleInterface.HotReloadingParam param) {
+        SystemUiIslandRuntime installed = runtime;
+        if (installed != null && !installed.isMiniWindowIdle()) return false;
         if (systemUiLoader != null) param.setSavedInstanceState(systemUiLoader);
         return true;
     }

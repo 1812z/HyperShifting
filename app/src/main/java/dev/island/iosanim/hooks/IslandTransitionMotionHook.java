@@ -56,6 +56,7 @@ final class IslandTransitionMotionHook {
     private static final String FLOAT_PROPERTY_CLASS = "miuix.animation.property.FloatProperty";
 
     private final SystemUiIslandRuntime.Host host;
+    private volatile boolean miniWindowAvailable;
     private final IslandMetaballRenderer renderer;
     private final Object stateLock = new Object();
     private final List<XposedInterface.HookHandle> handles = new ArrayList<>();
@@ -157,7 +158,7 @@ final class IslandTransitionMotionHook {
                         Class.forName(PKG_DYNAMIC_ISLAND + "event.DynamicIslandEvent", false, pluginLoader),
                         resolved.mGetCurrentBigIslandState.getReturnType());
                 installed.add(host.api().hook(dispatch).setId("island_activity_added")
-                        .intercept(chain -> onActivityAdded(chain, resolved, getWindow, rebuilding)));
+                        .intercept(chain -> onIslandEvent(chain, resolved, getWindow, rebuilding)));
                 host.log(Log.INFO, "Plugin island addition hook installed", null);
             } catch (Throwable error) {
                 host.log(Log.WARN, "Island addition hook unavailable", error);
@@ -217,7 +218,8 @@ final class IslandTransitionMotionHook {
                     latestWindow = new WeakReference<>(window);
                     Object transition = sym.mGetDispatchingTransition.invoke(delegate);
                     name = transition == null ? "" : transition.getClass().getSimpleName();
-                    animate = !Boolean.TRUE.equals(chain.getArg(3)) && isFeatureEnabled();
+                    animate = !Boolean.TRUE.equals(chain.getArg(3)) && isFeatureEnabled()
+                            && (!IslandSplitTrigger.isMiniWindowReturn(name) || miniWindowEnabled());
                     synchronized (stateLock) {
                         trackTransition(sym, window, view, animate ? name : "", target);
                     }
@@ -230,7 +232,7 @@ final class IslandTransitionMotionHook {
         Object result = chain.proceed();
         if (sym != null && animate && window != null && view != null
                 && Looper.getMainLooper().isCurrentThread()
-                && ("AppExpandedToBigIsland".equals(name) || "InitToBigIsland".equals(name))) {
+                && IslandSplitTrigger.isBigArrival(name)) {
             try {
                 synchronized (stateLock) {
                     maybeStartSingleAppear(sym, window, view, name, target);
@@ -242,18 +244,54 @@ final class IslandTransitionMotionHook {
         return result;
     }
 
+    private Object onIslandEvent(XposedInterface.Chain chain, PluginSymbols sym, Method getWindow,
+            Method rebuilding) throws Throwable {
+        Object event = chain.getArg(0);
+        String name = event == null ? "" : event.getClass().getSimpleName();
+        if ("AddDynamicIsland".equals(name)) return onActivityAdded(chain, sym, getWindow, rebuilding);
+        if (!"ExitMiniWindow".equals(name) || !Looper.getMainLooper().isCurrentThread() || !isFeatureEnabled()
+                || !miniWindowEnabled() || !(chain.getArg(1) instanceof View arriving)) {
+            return chain.proceed();
+        }
+        View window = null;
+        Object oldMain = null;
+        Object oldSmall = null;
+        try {
+            if (!Boolean.TRUE.equals(rebuilding.invoke(chain.getThisObject()))
+                    && getWindow.invoke(chain.getThisObject()) instanceof View view) {
+                String before = stateName(sym, arriving);
+                if ("MiniWindowExpanded".equals(before) || "SubMiniWindowExpanded".equals(before)) {
+                    window = view;
+                    oldMain = sym.mGetCurrentBigIslandState.invoke(window);
+                    oldSmall = sym.mGetCurrentSmallIslandState.invoke(window);
+                }
+            }
+        } catch (Throwable error) {
+            window = null;
+            host.log(Log.WARN, "Island event lookup failed", error);
+        }
+        Object result = chain.proceed();
+        if (window == null) return result;
+        try {
+            synchronized (stateLock) {
+                startResolvedMiniWindowArrival(sym, window, arriving, oldMain, oldSmall);
+            }
+        } catch (Throwable error) {
+            host.log(Log.WARN, "Island event animation failed", error);
+        }
+        return result;
+    }
+
     private Object onActivityAdded(XposedInterface.Chain chain, PluginSymbols sym, Method getWindow,
             Method rebuilding) throws Throwable {
         Object result = chain.proceed();
-        Object event = chain.getArg(0);
-        if (event == null || !"AddDynamicIsland".equals(event.getClass().getSimpleName())
-                || !Looper.getMainLooper().isCurrentThread()) return result;
+        if (!Looper.getMainLooper().isCurrentThread()) return result;
         try {
             if (isFeatureEnabled() && chain.getArg(1) instanceof View added
                     && !Boolean.TRUE.equals(rebuilding.invoke(chain.getThisObject()))
                     && getWindow.invoke(chain.getThisObject()) instanceof View window) {
                 synchronized (stateLock) {
-                    startCurrentPair(sym, window, "AddDynamicIsland", added);
+                    startCurrentPair(sym, window, "AddDynamicIsland", added, false);
                 }
             }
         } catch (Throwable error) {
@@ -262,11 +300,28 @@ final class IslandTransitionMotionHook {
         return result;
     }
 
+    private void startResolvedMiniWindowArrival(PluginSymbols sym, View window, View arriving,
+            Object oldMain, Object oldSmall) throws Exception {
+        View main = (View) sym.mGetCurrentBigIslandState.invoke(window);
+        View small = (View) sym.mGetCurrentSmallIslandState.invoke(window);
+        if (!IslandSplitTrigger.isVisibleAddition(arriving, main, small)
+                || (main == oldMain && small == oldSmall)) return;
+        if (small != null) {
+            String transition = oldMain == small ? "BigIslandToSmallIsland" : "MiniWindowToSmallIsland";
+            startCurrentPair(sym, window, transition, arriving, true);
+        } else if (main == arriving && "BigIsland".equals(stateName(sym, main))) {
+            maybeStartSingleAppear(sym, window, main, "MiniWindowToBigIsland", null);
+        }
+    }
+
     private Object onWindowEvent(XposedInterface.Chain chain, PluginSymbols sym, Method getView,
             Method getApps) throws Throwable {
         boolean position = "request_close_position".equals(chain.getArg(0));
+        boolean freeform = Boolean.TRUE.equals(chain.getArg(1));
+        boolean miniWindowPosition = position && freeform && miniWindowEnabled() && isFeatureEnabled();
         if ((!position && !"close_app_start".equals(chain.getArg(0)))
-                || Boolean.TRUE.equals(chain.getArg(1)) || Boolean.TRUE.equals(chain.getArg(2))) {
+                || (freeform && !miniWindowPosition)
+                || (Boolean.TRUE.equals(chain.getArg(2)) && !miniWindowPosition)) {
             return chain.proceed();
         }
         View window = null;
@@ -297,7 +352,9 @@ final class IslandTransitionMotionHook {
         }
         try {
             if (position && result instanceof Bundle bundle) {
-                Bundle target = redirectSmallIslandTarget(sym, window, bundle);
+                // The plugin retains its small-island rectangle for the split at contact.
+                Bundle target = !miniWindowPosition || query.small != null
+                        ? redirectSmallIslandTarget(sym, window, bundle) : bundle;
                 if (query.small != null) {
                     if (target == bundle) target = new Bundle(bundle);
                     target.putParcelable(SMALL_FLIGHT_TARGET, query.small);
@@ -307,7 +364,7 @@ final class IslandTransitionMotionHook {
             if (!position) {
                 // The controller has now resolved priority, including a third app sent to Hidden.
                 synchronized (stateLock) {
-                    startCurrentPair(sym, window, "close_app_start", null);
+                    startCurrentPair(sym, window, "close_app_start", null, false);
                 }
             }
         } catch (Throwable error) {
@@ -497,16 +554,19 @@ final class IslandTransitionMotionHook {
         float bottom = y + readStateFloat(sym, target, sym.pClipBottom);
         PillRect end = new PillRect(x + readStateFloat(sym, target, sym.pClipStart), top,
                 x + readStateFloat(sym, target, sym.pClipEnd), bottom, (bottom - top) / 2, 1);
-        startSplit(sym, window, main, view, end, x, y, name);
+        boolean miniReturn = IslandSplitTrigger.isMiniWindowReturn(name)
+                || (paired && IslandSplitTrigger.isMiniWindowReturn(ws.event));
+        startSplit(sym, window, main, view, end, x, y, name, miniReturn);
     }
 
-    private void startCurrentPair(PluginSymbols sym, View window, String event, View added)
+    private void startCurrentPair(PluginSymbols sym, View window, String event, View added, boolean miniReturn)
             throws Exception {
         View main = (View) sym.mGetCurrentBigIslandState.invoke(window);
         View small = (View) sym.mGetCurrentSmallIslandState.invoke(window);
+        Object expanded = sym.mGetCurrentExpandedState.invoke(window);
         if (main == null || small == null || main == small
                 || (added != null && !IslandSplitTrigger.isVisibleAddition(added, main, small))
-                || sym.mGetCurrentExpandedState.invoke(window) != null
+                || (expanded != null && (!miniReturn || expanded != added))
                 || !"BigIsland".equals(stateName(sym, main))
                 || !"SmallIsland".equals(stateName(sym, small))) return;
         WindowState current = windowStates.get(window);
@@ -520,11 +580,11 @@ final class IslandTransitionMotionHook {
         PillRect end = new PillRect(rect.left, rect.top, rect.right, rect.bottom, rect.height() / 2f, 1);
         // The plugin clips the bubble around the display centre, then translates its container.
         float offset = rect.centerX() - window.getResources().getDisplayMetrics().widthPixels / 2;
-        startSplit(sym, window, main, small, end, offset, 0, event);
+        startSplit(sym, window, main, small, end, offset, 0, event, miniReturn);
     }
 
     private void startSplit(PluginSymbols sym, View window, View main, View small, PillRect end,
-            float x, float y, String name) throws Exception {
+            float x, float y, String name, boolean miniReturn) throws Exception {
         if (!window.isAttachedToWindow() || !renderer.isAvailable()) return;
         Rect bounds = (Rect) sym.splitApi.bigRect.invoke(main, Boolean.TRUE);
         if (bounds == null || bounds.isEmpty() || !(bounds.width() > 1.5f * bounds.height()
@@ -549,7 +609,7 @@ final class IslandTransitionMotionHook {
         boolean recentImpact = splitImpact != null && nowMs - splitImpact.timeMs <= 1500L;
         View incoming = demoting ? main : small;
         String incomingPkg = sym.mGetPkgName == null ? null : (String) sym.mGetPkgName.invoke(incoming);
-        boolean matchingImpact = recentImpact
+        boolean matchingImpact = !miniReturn && recentImpact
                 && (incomingPkg == null || incomingPkg.isEmpty() || incomingPkg.equals(splitImpact.pkg));
         if (!recentImpact || matchingImpact) pendingSplitImpact = null;
         float splitSide = matchingImpact ? splitImpact.side : 0f;
@@ -577,7 +637,7 @@ final class IslandTransitionMotionHook {
         ws.updateCandidate(main, name, nowMs);
         ws.split = new SplitPlayback(sym, ws, window, main, small, start, big, end, x, y,
                 demoting, sym.splitApi.readBigContentAlpha(sym, outgoing), splitSide, scale, nowMs,
-                desktopHandoff, islandHorizontalFollow(), preview);
+                desktopHandoff, islandHorizontalFollow(), preview, miniReturn);
         if (splitLeadIn != null && preview == null) splitLeadIn.finish();
         windowStates.put(window, ws);
         if (ws.split.wasSkippingDraw) window.setWillNotDraw(false);
@@ -768,8 +828,10 @@ final class IslandTransitionMotionHook {
         if (!window.isAttachedToWindow()) return;
         WindowState ws = windowStates.get(window);
         if (ws != null && (ws.split != null || ws.single != null)) return;
+        boolean miniReturn = IslandSplitTrigger.isMiniWindowReturn(name);
+        Object expanded = sym.mGetCurrentExpandedState.invoke(window);
         if (sym.mGetCurrentSmallIslandState.invoke(window) != null
-                || sym.mGetCurrentExpandedState.invoke(window) != null) {
+                || (expanded != null && (!miniReturn || expanded != view))) {
             return;
         }
         Object existingBig = sym.mGetCurrentBigIslandState.invoke(window);
@@ -780,12 +842,12 @@ final class IslandTransitionMotionHook {
         String viewPkg = sym.mGetPkgName != null ? (String) sym.mGetPkgName.invoke(view) : null;
         PendingSingleAppear pending = pendingSingle;
         SingleSeedOverlay seed = ws != null ? ws.seed : null;
-        boolean matchesPending = pending != null && now - pending.timeMs <= 1200L
+        boolean matchesPending = !miniReturn && pending != null && now - pending.timeMs <= 1200L
                 && (viewPkg == null || viewPkg.isEmpty() || viewPkg.equals(pending.pkg));
-        boolean matchesSeed = seed != null && now - seed.startMs <= 900L + seed.handoffDelayMs
+        boolean matchesSeed = !miniReturn && seed != null && now - seed.startMs <= 900L + seed.handoffDelayMs
                 && (viewPkg == null || viewPkg.isEmpty() || viewPkg.equals(seed.pkg));
-        if (!matchesPending && !matchesSeed) return;
-        pendingSingle = null;
+        if (!matchesPending && !matchesSeed && !miniReturn) return;
+        if (!miniReturn) pendingSingle = null;
 
         float[] targetPos = readTargetBounds(sym, view, target);
         if (targetPos == null) return;
@@ -799,16 +861,20 @@ final class IslandTransitionMotionHook {
         if (!Float.isFinite(islandScale) || islandScale <= .1f) islandScale = 1f;
         float scale = clamp(islandDurationScale() * islandScale, .5f, 2f);
 
-        float side = matchesSeed ? seed.side : (islandHorizontalFollow() ? pending.side : 0f);
-        float overlapMs = matchesSeed ? seed.overlapMs : pending.overlapMs;
-        PillRect hole = matchesSeed ? seed.hole : pending.hole;
-        long startMs;
+        float side = 0f;
+        float overlapMs = IslandSingleAppearMotion.DEFAULT_OVERLAP_MS * scale;
+        PillRect hole = null;
+        long startMs = now;
         if (matchesSeed) {
+            side = seed.side;
+            overlapMs = seed.overlapMs;
+            hole = seed.hole;
             startMs = seed.handoffDelayMs > 0 ? now - Math.round(overlapMs) : seed.startMs;
-        } else if (pending != null && pending.startMs > 0L) {
-            startMs = pending.startMs;
-        } else {
-            startMs = now - Math.round(overlapMs);
+        } else if (matchesPending) {
+            side = islandHorizontalFollow() ? pending.side : 0f;
+            overlapMs = pending.overlapMs;
+            hole = pending.hole;
+            startMs = pending.startMs > 0L ? pending.startMs : now - Math.round(overlapMs);
         }
 
         if (ws == null) {
@@ -816,7 +882,7 @@ final class IslandTransitionMotionHook {
             windowStates.put(window, ws);
         }
         SingleAppearPlayback single = new SingleAppearPlayback(
-                sym, ws, window, view, big, hole, tx, ty, side, overlapMs, scale, startMs);
+                sym, ws, window, view, big, hole, tx, ty, side, overlapMs, scale, startMs, miniReturn);
         ws.single = single;
         try {
             if (!single.applyFrame(sym, now)) {
@@ -954,11 +1020,12 @@ final class IslandTransitionMotionHook {
         final PillRect start, big, end;
         final SplitLeadIn preview;
         final float targetX, targetY, outgoingAlpha, splitSide, scale;
-        final boolean demoting, wasSkippingDraw, desktopHandoff, horizontalFollow;
+        final boolean demoting, wasSkippingDraw, desktopHandoff, horizontalFollow, miniReturn;
         final long startMs;
 
         final SplitApi api;
         final List<Background> backgrounds = new ArrayList<>(4);
+        final List<FakeLayer> miniFakeLayers = new ArrayList<>(2);
         final IslandMetaballMath.SplitBridge bridge = new IslandMetaballMath.SplitBridge();
         IslandMetaballMath.FusionState fusion = IslandMetaballMath.FusionState.INACTIVE;
         IslandSplitMotion.DesktopContinuation continuation;
@@ -969,14 +1036,20 @@ final class IslandTransitionMotionHook {
         SplitPlayback(PluginSymbols sym, WindowState ws, View window, View main, View small,
                 PillRect start, PillRect big, PillRect end, float targetX, float targetY,
                 boolean demoting, float outgoingAlpha, float splitSide, float scale, long startMs,
-                boolean desktopHandoff, boolean horizontalFollow, SplitLeadIn preview)
+                boolean desktopHandoff, boolean horizontalFollow, SplitLeadIn preview, boolean miniReturn)
                 throws Exception {
             api = sym.splitApi;
             addBackground(sym, main);
             addBackground(sym, small);
             if (sym.mGetFakeView != null) {
-                if (sym.mGetFakeView.invoke(main) instanceof View fake) addBackground(sym, fake);
-                if (sym.mGetFakeView.invoke(small) instanceof View fake) addBackground(sym, fake);
+                if (sym.mGetFakeView.invoke(main) instanceof View fake) {
+                    addBackground(sym, fake);
+                    if (miniReturn) miniFakeLayers.add(new FakeLayer(fake));
+                }
+                if (sym.mGetFakeView.invoke(small) instanceof View fake) {
+                    addBackground(sym, fake);
+                    if (miniReturn) miniFakeLayers.add(new FakeLayer(fake));
+                }
             }
             wasSkippingDraw = window.willNotDraw();
             this.ws = ws;
@@ -996,6 +1069,7 @@ final class IslandTransitionMotionHook {
             this.desktopHandoff = desktopHandoff;
             this.horizontalFollow = horizontalFollow;
             this.preview = preview;
+            this.miniReturn = miniReturn;
         }
 
         private void addBackground(PluginSymbols sym, View view) throws Exception {
@@ -1016,8 +1090,8 @@ final class IslandTransitionMotionHook {
                         finish();
                         return true;
                     }
-                    if (!main.isAttachedToWindow()
-                            || !small.isAttachedToWindow() || !main.isShown() || !small.isShown()
+                    if (!main.isAttachedToWindow() || !small.isAttachedToWindow()
+                            || (!miniReturn && (!main.isShown() || !small.isShown()))
                             || !"BigIsland".equals(stateName(sym, main))
                             || !"SmallIsland".equals(stateName(sym, small))) {
                         if (!drewFrame && preview != null && splitLeadIn == preview && elapsedMs < 120f) {
@@ -1044,6 +1118,11 @@ final class IslandTransitionMotionHook {
                     if (ms >= IslandSplitMotion.DURATION_MS) {
                         finish();
                         return true;
+                    }
+                    if (miniReturn) {
+                        for (FakeLayer layer : miniFakeLayers) layer.hide();
+                        if (main.getVisibility() != View.VISIBLE) main.setVisibility(View.VISIBLE);
+                        if (small.getVisibility() != View.VISIBLE) small.setVisibility(View.VISIBLE);
                     }
                     drewFrame = true;
                     IslandSplitMotion frame = new IslandSplitMotion(ms, start, big, end, splitSide,
@@ -1107,6 +1186,7 @@ final class IslandTransitionMotionHook {
             window.removeOnAttachStateChangeListener(this);
             if (ws.seed == null && ws.single == null) windowStates.remove(window);
             for (Background background : backgrounds) api.releaseBackground(background);
+            for (FakeLayer layer : miniFakeLayers) layer.restore();
             if (wasSkippingDraw && ws.seed == null) window.setWillNotDraw(true);
             window.invalidate();
             PluginSymbols sym = symbols;
@@ -1215,6 +1295,7 @@ final class IslandTransitionMotionHook {
             View.OnAttachStateChangeListener {
         final WindowState ws;
         final View window, main, bigIslandView, fakeView;
+        final FakeLayer miniFakeLayer;
         final PillRect hole;
         PillRect big;
         float targetX, targetY;
@@ -1224,7 +1305,7 @@ final class IslandTransitionMotionHook {
 
         SingleAppearPlayback(PluginSymbols sym, WindowState ws, View window, View main,
                 PillRect big, PillRect hole, float targetX, float targetY,
-                float side, float overlapMs, float scale, long startMs) throws Exception {
+                float side, float overlapMs, float scale, long startMs, boolean miniReturn) throws Exception {
             this.ws = ws;
             this.window = window;
             this.main = main;
@@ -1241,6 +1322,7 @@ final class IslandTransitionMotionHook {
                     ? (View) sym.mGetBigIslandView.invoke(main) : null;
             this.fakeView = sym.mGetFakeView != null
                     ? (View) sym.mGetFakeView.invoke(main) : null;
+            this.miniFakeLayer = miniReturn && fakeView != null ? new FakeLayer(fakeView) : null;
         }
 
         void updateTarget(PluginSymbols sym, View view, Object target) throws Exception {
@@ -1269,7 +1351,9 @@ final class IslandTransitionMotionHook {
             if (bigIslandView != null && bigIslandView.getVisibility() != View.VISIBLE) {
                 bigIslandView.setVisibility(View.VISIBLE);
             }
-            if (fakeView != null && fakeView.getVisibility() != View.INVISIBLE) {
+            if (miniFakeLayer != null) {
+                miniFakeLayer.hide();
+            } else if (fakeView != null && fakeView.getVisibility() != View.INVISIBLE) {
                 fakeView.setVisibility(View.INVISIBLE);
             }
         }
@@ -1311,6 +1395,7 @@ final class IslandTransitionMotionHook {
             if (observer.isAlive()) observer.removeOnPreDrawListener(this);
             window.removeOnAttachStateChangeListener(this);
             if (ws.seed != null) ws.seed.finish(false);
+            if (miniFakeLayer != null) miniFakeLayer.restore();
             if (ws.split == null) windowStates.remove(window);
             PluginSymbols sym = symbols;
             if (sym == null) return;
@@ -1336,6 +1421,31 @@ final class IslandTransitionMotionHook {
             PillRect target, long startMs, long timeMs) {}
 
     private record PendingSplitImpact(String pkg, float side, long timeMs, boolean handoff, boolean early) {}
+
+    /** The fake view still receives the plugin's native completion and visibility callbacks. */
+    private static final class FakeLayer {
+        private final View view;
+        private float originalAlpha = 1f;
+        private boolean owned;
+
+        FakeLayer(View view) {
+            this.view = view;
+        }
+
+        void hide() {
+            float alpha = view.getTransitionAlpha();
+            if (!owned || alpha != 0f) {
+                originalAlpha = alpha;
+                owned = true;
+                view.setTransitionAlpha(0f);
+            }
+        }
+
+        void restore() {
+            if (owned && view.getTransitionAlpha() == 0f) view.setTransitionAlpha(originalAlpha);
+            owned = false;
+        }
+    }
 
     private static final class Background {
         final View view, container, stroke;
@@ -1372,6 +1482,14 @@ final class IslandTransitionMotionHook {
         void invalidateStroke() {
             if (stroke != null) stroke.invalidate();
         }
+    }
+
+    void setMiniWindowAvailable(boolean available) {
+        miniWindowAvailable = available;
+    }
+
+    private boolean miniWindowEnabled() {
+        return miniWindowAvailable && IslandPrefs.miniWindowEnabled(host.preferences());
     }
 
     private boolean isFeatureEnabled() {
