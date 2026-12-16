@@ -26,6 +26,15 @@ int main() {
     assert(openingProjectionLeadMs(8.33f) > 12.f);
     assert(openingProjectionLeadMs(16.67f) == 22.f);
     assert(openingProjectionLeadMs(2.f) == 8.f);
+    constexpr int64_t ms = 1'000'000;
+    const auto mask = [](bool tilt, bool gather, bool revealed, int layer, int64_t time) {
+        return maskRawOpeningLayer(tilt, gather, revealed, layer, 4, 5,
+                                   time * ms, 126 * ms, 150.f, 32.f);
+    };
+    assert(mask(true, true, false, 4, 102) && mask(true, true, false, 5, 182));
+    assert(!mask(true, true, false, 6, 182) && !mask(true, true, false, -1, 182));
+    assert(!mask(true, true, true, 4, 182) && !mask(true, false, false, 4, 182));
+    assert(!mask(false, true, false, 4, 182) && !mask(true, true, false, 4, 308));
     const float peak = 24.f;
     const float desired = 8.f;
     assert(openingProjectionBlur(desired, peak, false, 350.f) == peak); // late first capture

@@ -40,6 +40,7 @@ Graphics graphics{};
 void* originalApply{};
 bool verifiedStockOpeningBlur{};
 thread_local uint64_t lastStockHoldLogged{};
+thread_local uint64_t lastRawOpenMaskLogged{};
 
 struct ElementOrder {
     void (*setRelativeLayer)(void*, const void*, const void*, int32_t);
@@ -311,7 +312,23 @@ bool applyIslandOpenParams(void* transaction, uint8_t* data, ScopedStockOpeningB
     FlightGate gate;
     if (!activeIslandOpen(&gate) || gate.appLayerId < 0) return false;
     Layer layer{};
-    if (!readLayer(gate, data, layer)) return false;
+    layer.id = -1;
+    const auto maskRawLayer = [&] {
+        // readLayer records the exact surface ID even if it rejects partial
+        // or unusual geometry. Never reinterpret an unrelated or removed layer.
+        if (data[kVisible] != 1 || read<uint32_t>(data, kHasAlpha) > 1 ||
+            !shouldMaskRawOpeningLayer(gate.generation, layer.id)) return false;
+        write(data, kHasAlpha, uint32_t{1});
+        write(data, kAlpha, 0.f);
+        stockBlur.holdClear(data, verifiedStockOpeningBlur);
+        if (lastRawOpenMaskLogged != gate.generation) {
+            lastRawOpenMaskLogged = gate.generation;
+            noteOpenDiag(OpenDiag::RawOpenMasked, layer.id == gate.appLayerId, layer.matrix != nullptr);
+        }
+        return true;
+    };
+    if (!readLayer(gate, data, layer)) return maskRawLayer();
+    if (!layer.matrix && maskRawLayer()) return true;
     if (layer.id == gate.elementLayerId) {
         // The real SystemUI DynamicIslandContentView now collapses with the
         // plugin's native expandedToHiddenAnimation; hide Home's duplicate Hero
@@ -323,11 +340,11 @@ bool applyIslandOpenParams(void* transaction, uint8_t* data, ScopedStockOpeningB
     if (layer.id != gate.appLayerId || !layer.matrix) return false;
     FlightFrame output;
     if (!sampleIslandOpen(gate.generation, static_cast<uintptr_t>(layer.id), layer.sourceWidth,
-                          layer.sourceHeight, layer.native, &output)) return false;
+                          layer.sourceHeight, layer.native, &output)) return maskRawLayer();
     FlightGate current;
     if (output.preserveAppTransform || !activeIslandOpen(&current) ||
         current.generation != gate.generation) return false;
-    if (!writeLayer(transaction, data, layer, output.app, false)) return false;
+    if (!writeLayer(transaction, data, layer, output.app, false)) return maskRawLayer();
     if (gate.cardTilt && output.genie.active && output.app.alpha == 0.f) {
         // Stock Home can apply backdrop blur even with app alpha zero.
         // Hold only this exact opening app leash's backdrop until reveal.

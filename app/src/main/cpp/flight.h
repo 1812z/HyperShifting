@@ -92,6 +92,7 @@ bool startIslandOpen(const OpenMotionConfig& config, bool log, const LauncherEle
 bool activeIslandOpen(FlightGate* gate);
 bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth,
                       float sourceHeight, const WindowFrame& original, FlightFrame* output);
+bool shouldMaskRawOpeningLayer(uint64_t generation, int32_t layer);
 void noteOpenGenieFrame(uint64_t generation, bool presented);
 void endIslandOpen(const char* reason);
 

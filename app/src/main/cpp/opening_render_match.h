@@ -24,6 +24,15 @@ inline float openingHoldLimitMs(float revealBudgetMs) {
     return std::clamp(revealBudgetMs - 112.f, 0.f, 36.f);
 }
 
+inline bool maskRawOpeningLayer(bool cardTilt, bool hasGather, bool revealCommitted,
+                                int32_t layer, int32_t app, int32_t hero,
+                                int64_t now, int64_t anchor, float gatherMs, float revealHoldMs) {
+    if (!cardTilt || !hasGather || revealCommitted || layer < 0 ||
+        (layer != app && layer != hero) || anchor <= 0 || gatherMs <= 0.f) return false;
+    return now >= anchor - 100'000'000 &&
+           now < anchor + static_cast<int64_t>((gatherMs + revealHoldMs) * 1e6f);
+}
+
 inline float openingProjectionLeadMs(float frameIntervalMs) {
     return std::clamp(frameIntervalMs * 1.45f, 8.f, 22.f);
 }

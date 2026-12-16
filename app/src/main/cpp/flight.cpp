@@ -804,6 +804,19 @@ bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth
     return true;
 }
 
+bool shouldMaskRawOpeningLayer(uint64_t generation, int32_t layer) {
+    std::lock_guard lock(stateLock);
+    if (!openActive.load(std::memory_order_relaxed) ||
+        openFlight.gate.generation != generation) return false;
+    const auto& config = openFlight.config;
+    const auto& gate = openFlight.gate;
+    const int64_t anchor = openFlight.started ? openFlight.started
+            : config.gatherStartNs ? config.gatherStartNs : openFlight.requested;
+    return maskRawOpeningLayer(config.cardTilt, config.hasGather, openFlight.revealCommitted,
+                               layer, gate.appLayerId, gate.elementLayerId, monotonicNanos(),
+                               anchor, config.gatherMs(), openingHoldLimitMs(openFlight.revealBudgetMs));
+}
+
 void noteOpenGenieFrame(uint64_t generation, bool presented) {
     std::lock_guard lock(stateLock);
     if (!openActive.load(std::memory_order_relaxed) ||
