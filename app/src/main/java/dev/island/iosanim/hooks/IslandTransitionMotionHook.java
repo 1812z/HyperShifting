@@ -413,10 +413,10 @@ final class IslandTransitionMotionHook {
                             if (delegate != null) {
                                 // Keep the real card animated while the launcher prepares the open.
                                 // The capture is a timing ticket, never a second set of pixels here.
-                                notificationGather.useNativeCollapse(view);
                                 lastExpandedHiddenView = new WeakReference<>(view);
                                 lastExpandedHiddenAtMs = SystemClock.uptimeMillis();
                                 armOutgoingSelfBlur(sym, windowView, view, delegate);
+                                notificationGather.useNativeCollapse(view);
                                 sym.mExpandedToHiddenAnimation.invoke(delegate, view, false);
                                 note(NATIVE_COLLAPSE);
                                 host.log(Log.INFO, "Island expand: native animated collapse before open", null);

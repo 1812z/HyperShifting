@@ -101,12 +101,12 @@ FlightFrame sampleOpeningFunnel(const OpenMotionConfig& c, const OpenAnchor& anc
     FlightFrame out{};
     out.app = {cx - .5f * width, top, width, height, radius, alpha, 0.f, 0.f, 0.f, 1.f, 0.f};
     // Close the top/bottom width difference before blending into the live app.
-    const float taper = .35f * smooth(0.f, .24f, u) * (1.f - smooth(.31f, .78f, u));
+    const float taper = .35f * smooth(0.f, .24f, u) * (1.f - smooth(.38f, .91f, u));
     const float neck = width * (1.f - taper);
-    const float fade = 1.f - smooth(.78f, .88f, u);
+    const float fade = 1.f - smooth(.91f, .985f, u);
     // Do not request the display blur layer in this mode. It would blur
     // everything behind the app, including the outgoing notification.
-    out.genie = {u < .88f, top, top + height, cx, neck, cx, width, radius, alpha * fade,
+    out.genie = {u < .985f, top, top + height, cx, neck, cx, width, radius, alpha * fade,
                  0.f, 1.f, true, blur, peak};
     return out;
 }

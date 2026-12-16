@@ -140,7 +140,13 @@ struct OpenReplyV4 {
     int32_t initialBlur;
 };
 static_assert(sizeof(OpenReplyV4) == 56);
+struct OpenOverlapWire {
+    int32_t magic, triggerPercent;
+    uint32_t collapseNsLo, collapseNsHi;
+};
+static_assert(sizeof(OpenOverlapWire) == 16);
 constexpr int32_t kOpenMagic = 0x4F50454E;
+constexpr int32_t kOpenOverlapMagic = 0x4F56524C;
 constexpr int32_t kOpenFlagLog = 1 << 0;
 constexpr int32_t kOpenFlagNoCardTilt = 1 << 1;
 constexpr int32_t kOpenFlagHasGather = 1 << 2;
@@ -177,6 +183,21 @@ bool readOpenConfig(const AParcel* parcel, OpenMotionConfig& config, bool& log) 
                     static_cast<int64_t>(start) < now - 1'000'000'000LL ||
                     static_cast<int64_t>(start) > now + 100'000'000LL) return false;
                 config.gatherStartNs = static_cast<int64_t>(start);
+                OpenOverlapWire overlap{};
+                constexpr int32_t extensionSize = sizeof(OpenOverlapWire);
+                if (version == 4 && size >= len + extensionSize + 4 &&
+                    AParcel_marshal(parcel, reinterpret_cast<uint8_t*>(&overlap),
+                                    size - len - extensionSize, extensionSize) == STATUS_OK &&
+                    overlap.magic == kOpenOverlapMagic && overlap.triggerPercent >= 10 &&
+                    overlap.triggerPercent <= 100) {
+                    const uint64_t collapse = (static_cast<uint64_t>(overlap.collapseNsHi) << 32) |
+                                              overlap.collapseNsLo;
+                    if (collapse <= INT64_MAX && static_cast<int64_t>(collapse) >= now - 750'000'000 &&
+                        static_cast<int64_t>(collapse) <= now + 100'000'000) {
+                        config.gatherStartNs = static_cast<int64_t>(collapse);
+                        config.openTriggerPercent = overlap.triggerPercent;
+                    }
+                }
             }
             if (r.cornerRadius > 0 && r.cornerRadius <= r.screenWidth / 2) {
                 config.screenCornerRadius = static_cast<float>(r.cornerRadius);
@@ -704,6 +725,10 @@ bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth
                 noteOpenDiag(OpenDiag::TimingPlan,
                              static_cast<int>(std::round(openFlight.config.scale() * 1000.f)),
                              static_cast<int>(std::round(openFlight.motion.durationMs())));
+                if (openFlight.config.openTriggerPercent > 0) {
+                    noteOpenDiag(OpenDiag::OverlapPlan, openFlight.config.openTriggerPercent,
+                                 static_cast<int>(std::round(openFlight.config.gatherMs())));
+                }
             }
             openFlight.revealBudgetMs =
                     openFlight.motion.revealBudgetMs(openFlight.started, openFlight.requested);

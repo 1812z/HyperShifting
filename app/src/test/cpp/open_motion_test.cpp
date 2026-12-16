@@ -145,6 +145,9 @@ void checkFunnel() {
                 prev = f;
             }
             assert(crossfade);
+            const auto deepTilt = motion.sample(lead + .82f * reveal);
+            assert(deepTilt.genie.active && deepTilt.genie.topWidth < deepTilt.genie.botWidth);
+            assert(deepTilt.genie.alpha == 1.f);
             assert(!prev.genie.active && prev.app.alpha == 1.f && prev.blurRadius == 0);
             assert(std::abs(prev.app.width - kWidth) < .01f);
             assert(std::abs(prev.app.height - kHeight) < .01f);
@@ -206,7 +209,8 @@ void checkSharedGatherDeadline() {
         const auto prevFrame = motion.sample(float(end - 17 * ms - start) / float(ms), budget);
         assert(lastFrame.app.width >= kWidth - .01f && lastFrame.app.height >= kHeight - .01f);
         assert(lastFrame.app.alpha == 1.f && !lastFrame.genie.active);
-        assert(!prevFrame.genie.active && lastFrame.app.width - prevFrame.app.width < .005f * kWidth);
+        assert(prevFrame.genie.blurPx == 0.f &&
+               lastFrame.app.width - prevFrame.app.width < .005f * kWidth);
         for (int i = 1; i < 4; ++i) {
             const auto tail = motion.sample(float(end + i * 17 * ms - start) / float(ms), budget);
             assert(tail.app.width == lastFrame.app.width && !tail.genie.active);
@@ -261,6 +265,38 @@ void checkOpeningTempoRange() {
     }
     std::puts("OpenMotion passed monotonic slider tempo, phase budgets and terminal live handoff");
 }
+void checkOpenOverlapTrigger() {
+    constexpr int64_t ms = 1'000'000;
+    constexpr int64_t request = 10'000 * ms;
+    OpenMotionConfig config{kWidth, kHeight, 2.f};
+    config.cardTilt = config.hasGather = true;
+    config.provenLeashMs = 615.f;
+    config.gatherStartNs = request - 70 * ms;
+    OpenMotion motion;
+    int64_t previous = 0;
+    for (int percent : {10, 50, 100}) {
+        config.openTriggerPercent = percent;
+        motion.begin(config, {});
+        assert(std::abs(config.gatherMs() - 150.f * percent / 100.f) < .01f);
+        const auto started = motion.startNs(request + 2 * ms, request);
+        const float reveal = config.gatherMs();
+        const float budget = motion.revealBudgetMs(started, request);
+        const auto beginsAt = started + static_cast<int64_t>(std::round(reveal * ms));
+        assert(beginsAt >= request + 2 * ms - 1000 && beginsAt >= previous - 1000);
+        previous = beginsAt;
+        assert(motion.sample(reveal, budget).app.alpha == 0.f);
+        assert(motion.sample(reveal + 8.f, budget).app.alpha > 0.f);
+        const auto end = motion.sample(reveal + budget + .01f, budget);
+        assert(end.app.width == kWidth && !end.genie.active);
+    }
+    config.openTriggerPercent = 0;
+    assert(config.gatherMs() == 166.f);
+    config.hasGather = false;
+    config.openTriggerPercent = 50;
+    assert(config.gatherMs() == 0.f);
+    std::puts("Opening partial overlap honors the earlier collapse clock and preserves terminal pose");
+}
+
 void checkVerifiedLeaseBudget() {
     constexpr int64_t second = 1'000'000'000;
     OpenLeashEvidence evidence;
@@ -345,6 +381,7 @@ int main() {
     checkFunnel();
     checkSharedGatherDeadline();
     checkOpeningTempoRange();
+    checkOpenOverlapTrigger();
     checkVerifiedLeaseBudget();
     return 0;
 }

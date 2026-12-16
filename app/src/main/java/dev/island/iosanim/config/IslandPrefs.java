@@ -44,6 +44,10 @@ public final class IslandPrefs {
     public static final float DEFAULT_SPLIT_DURATION_SCALE = 1.0f;
 
     public static final String KEY_INITIAL_BLUR = "initial_blur_percent";
+    public static final String KEY_OPEN_TRIGGER_PERCENT = "open_trigger_percent";
+    public static final int MIN_OPEN_TRIGGER_PERCENT = 10;
+    public static final int MAX_OPEN_TRIGGER_PERCENT = 100;
+    public static final int DEFAULT_OPEN_TRIGGER_PERCENT = 50;
     public static final float DEFAULT_INITIAL_BLUR = 100f;
     public static final float MAX_INITIAL_BLUR = 200f;
 
@@ -88,6 +92,12 @@ public final class IslandPrefs {
 
     public static boolean supportsMiniWindowProfile(int profile) {
         return profile == PROFILE_TABLE || profile == PROFILE_SPRING;
+    }
+
+    public static int readOpenTriggerPercent(SharedPreferences preferences) {
+        float stored = preferences.getFloat(KEY_OPEN_TRIGGER_PERCENT, DEFAULT_OPEN_TRIGGER_PERCENT);
+        return Float.isFinite(stored) && stored >= MIN_OPEN_TRIGGER_PERCENT &&
+                stored <= MAX_OPEN_TRIGGER_PERCENT ? Math.round(stored) : DEFAULT_OPEN_TRIGGER_PERCENT;
     }
 
     public static int readInitialBlur(SharedPreferences preferences) {

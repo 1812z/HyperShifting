@@ -16,19 +16,21 @@ struct OpenMotionConfig {
     bool hasGather{};
     int64_t gatherStartNs{};  // SystemUI System.nanoTime(), v3 only.
     float provenLeashMs{};   // Native per-process evidence, never read from a Parcel.
+    int openTriggerPercent{};  // Optional extension; zero keeps the legacy tail timing.
 
     float scale() const { return timeScale > 0.f ? timeScale : 1.f; }
 
     // Shared with SystemUI. Compact launches have no expanded notification to fold.
     float gatherMs() const {
-        // SystemUI presents the compact card for one fixed frame before
-        // removing it. No app pixels or blur are allowed behind that frame.
+        // New clients can overlap the incoming app with the outgoing card.
+        // Old replies retain their original wait through the terminal fade.
         if (!cardTilt || !hasGather) return 0.f;
         // Keep this piecewise timing in sync with NotificationOpenGatherMotion.
         // Reserve more time for the actual window reveal as the slider slows.
         const float s = std::clamp(scale(), .5f, 2.f);
         const float gather = s <= 1.f ? 75.f + (s - .5f) * 110.f
                                      : 130.f + (s - 1.f) * 20.f;
+        if (openTriggerPercent > 0) return gather * (openTriggerPercent * .01f);
         return gather + (gatherStartNs ? 16.f : 0.f);
     }
 };

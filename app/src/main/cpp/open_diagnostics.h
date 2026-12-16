@@ -35,6 +35,7 @@ enum class OpenDiag : uint8_t {
     NearFullscreenPose,
     TimingPlan,
     RawOpenMasked,
+    OverlapPlan,
 };
 
 #ifndef NDEBUG

@@ -504,6 +504,14 @@ final class IslandFlightBridge {
                 : System.nanoTime() + NotificationOpenGatherMotion.PREPARE_DRAW_NS;
         int originalSize = reply.dataSize();
         try {
+            if (gather != null) {
+                // Extension before the unchanged v4 tail, so a resident old
+                // desktop can still parse v4 until its process is reloaded.
+                reply.writeInt(0x4F56524C); // OVRL
+                reply.writeInt(IslandPrefs.readOpenTriggerPercent(prefs));
+                long collapseNs = gather.nativeCollapseStartedNs;
+                reply.writeLong(collapseNs > 0L ? collapseNs : gatherStartNs);
+            }
             reply.writeInt(OPEN_ANIM_MAGIC);
             reply.writeInt(4);
             reply.writeInt(flags);

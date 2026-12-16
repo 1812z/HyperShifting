@@ -36,6 +36,7 @@ final class NotificationOpenGather {
         volatile NotificationOpenGatherMotion.Timeline timeline;
         boolean openEvent; // Main thread only.
         boolean nativeCollapse; // Main thread only.
+        volatile long nativeCollapseStartedNs;
         boolean playing; // Main thread only.
 
         Capture(View window, View owner, String packageName, long now, RenderNode recording,
@@ -107,7 +108,10 @@ final class NotificationOpenGather {
 
     void useNativeCollapse(View owner) {
         Capture capture = preparedCapture();
-        if (capture != null && capture.owner.get() == owner) capture.nativeCollapse = true;
+        if (capture != null && capture.owner.get() == owner) {
+            capture.nativeCollapse = true;
+            capture.nativeCollapseStartedNs = System.nanoTime();
+        }
     }
 
     boolean onNativeOpen(View owner) {

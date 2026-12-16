@@ -9,4 +9,6 @@
     <string name="mini_window_entry">小窗上岛动画</string>
     <string name="card_duration_scale">卡片动画时长</string>
     <string name="card_duration_detail">同时调整应用上岛和点岛打开；打开动效受桌面转场与应用首帧影响。</string>
+    <string name="open_trigger_percent">打开动画触发点</string>
+    <string name="open_trigger_detail">仅用于展开通知。数值越小，应用窗口越早出现。</string>
 </resources>

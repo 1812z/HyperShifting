@@ -91,6 +91,10 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
         addSlider(getString(R.string.card_duration_scale), IslandPrefs.KEY_DURATION_SCALE,
                 IslandPrefs.DEFAULT_DURATION_SCALE, 0.5f, 2.0f, 0.05f, "×");
         label(getString(R.string.card_duration_detail));
+        addSlider(getString(R.string.open_trigger_percent), IslandPrefs.KEY_OPEN_TRIGGER_PERCENT,
+                IslandPrefs.DEFAULT_OPEN_TRIGGER_PERCENT, IslandPrefs.MIN_OPEN_TRIGGER_PERCENT,
+                IslandPrefs.MAX_OPEN_TRIGGER_PERCENT, 5f, "%");
+        label(getString(R.string.open_trigger_detail));
         addSlider("单岛弹出时长", IslandPrefs.KEY_SINGLE_APPEAR_DURATION_SCALE,
                 IslandPrefs.DEFAULT_SINGLE_APPEAR_DURATION_SCALE, 0.5f, 2.0f, 0.05f, "×");
         addSlider("融球动效时长", IslandPrefs.KEY_SPLIT_DURATION_SCALE,

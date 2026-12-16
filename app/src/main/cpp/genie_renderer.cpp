@@ -901,11 +901,15 @@ public:
 
     OpeningGeniePreparation openingPreparation(uint64_t generation) {
         if (!ready_ || !display_.txSetBufferWithRelease ||
-            lastStartedGen_.load(std::memory_order_acquire) != generation ||
             openingFailedCaptureGen_.load(std::memory_order_acquire) == generation ||
             (openingRejectedCaptureGen_.load(std::memory_order_acquire) == generation &&
              openingRetriedGen_.load(std::memory_order_acquire) == generation)) {
             return OpeningGeniePreparation::Unavailable;
+        }
+        if (lastStartedGen_.load(std::memory_order_acquire) != generation) {
+            // The first Home frame can already be at the early trigger point.
+            // Give capture the bounded preparation window before fallback.
+            return OpeningGeniePreparation::Pending;
         }
         const int64_t now = monotonicNanos();
         std::lock_guard lock(stateLock_);
