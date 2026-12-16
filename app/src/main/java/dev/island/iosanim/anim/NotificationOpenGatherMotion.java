@@ -6,10 +6,7 @@ import dev.island.iosanim.anim.IslandMetaballMath.PillRect;
 public final class NotificationOpenGatherMotion {
     private NotificationOpenGatherMotion() {}
 
-    // Keep with kNotificationGatherMs in open_motion.cpp.
-    public static final float GATHER_MS = 150f;
-    // Leave time for the real app reveal before Home releases the transition leash.
-    public static final float MAX_GATHER_MS = 205f;
+    // Keep phase schedules in sync with OpenMotionConfig in the native renderer.
     public static final float TERMINAL_FADE_MS = 16f;
     // Both processes use CLOCK_MONOTONIC. Allow the posted SystemUI draw to reach the next VSYNC.
     public static final long PREPARE_DRAW_NS = 24_000_000L;
@@ -28,9 +25,21 @@ public final class NotificationOpenGatherMotion {
         }
     }
 
+    private static float scale(float value) {
+        return Float.isFinite(value) && value >= .5f && value <= 2f ? value : 1f;
+    }
+
     public static float durationMs(float openScale) {
-        return Math.min(MAX_GATHER_MS,
-                GATHER_MS * (Float.isFinite(openScale) && openScale > 0f ? openScale : 1f));
+        float speed = scale(openScale);
+        return speed <= 1f ? 75f + (speed - .5f) * 110f : 130f + (speed - 1f) * 20f;
+    }
+
+    /** Planned visible total for an expanded notification open, excluding the pre-draw lead. */
+    public static int nominalExpandedMs(float openScale) {
+        float speed = scale(openScale);
+        float fromRequest = speed <= 1f
+                ? 240f + (speed - .5f) * 234f : 357f + (speed - 1f) * 63f;
+        return Math.round(fromRequest - PREPARE_DRAW_NS / 1_000_000f);
     }
 
     public static boolean valid(PillRect rect) {

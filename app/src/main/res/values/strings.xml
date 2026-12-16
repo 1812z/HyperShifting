@@ -7,5 +7,9 @@
     <string name="handoff_offset_ms">上岛触发后的延迟</string>
     <string name="module_description">Re-parameterizes the HyperOS Dynamic Island entry animation to follow iOS.</string>
     <string name="mini_window_entry">小窗上岛动画</string>
-    <string name="open_duration_scale">点击岛展开时长</string>
+    <string name="open_duration_scale">点击通知打开时长</string>
+    <string name="open_duration_genie_value">%1$s · 约 %2$d ms</string>
+    <string name="open_duration_legacy_value">%1$s · %2$s×（普通动效）</string>
+    <string name="open_duration_native">%1$s · 随系统</string>
+    <string name="open_duration_detail">毫秒数是展开通知使用形变时的目标，实际受桌面动画和应用首帧影响。</string>
 </resources>

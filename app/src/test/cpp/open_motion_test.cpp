@@ -97,7 +97,7 @@ void checkFunnel() {
             motion.begin(config, anchor);
             const float lead = config.gatherMs();
             const float duration = motion.durationMs();
-            assert(lead == (gather ? std::min(205.f, 150.f * scale) : 0.f));
+            assert(lead == (gather ? (scale == .5f ? 75.f : scale == 1.f ? 130.f : 150.f) : 0.f));
             const auto seed = motion.sample(lead * .9f);
             assert(seed.app.alpha == 0.f && seed.genie.alpha == 0.f);
             assert(seed.genie.blurPx == 0.f && seed.blurRadius == 0 && seed.displayBlurRadius == 0);
@@ -164,7 +164,7 @@ void checkSharedGatherDeadline() {
     for (const float scale : {.5f, 1.f, 2.f}) {
         config.timeScale = scale;
         motion.begin(config, anchor);
-        const auto lead = static_cast<int64_t>(std::min(205.f, 150.f * scale) + 16.f) * ms;
+        const auto lead = static_cast<int64_t>((scale == .5f ? 75.f : scale == 1.f ? 130.f : 150.f) + 16.f) * ms;
         const int64_t reveal = config.gatherStartNs + lead;
         for (const int64_t firstFrame : {requested, config.gatherStartNs + 12 * ms, reveal}) {
             const auto start = motion.startNs(firstFrame, requested);
@@ -205,11 +205,55 @@ void checkSharedGatherDeadline() {
     }
     std::puts("OpenMotion passed synchronized clear gather, ramped texture-only blur and cold starts");
 }
+void checkOpeningTempoRange() {
+    const OpenAnchor anchor{430.f, kWidth * .5f, .02f * kHeight};
+    OpenMotionConfig config{kWidth, kHeight, 1.f, 1.f, 116.f};
+    config.cardTilt = true;
+    config.hasGather = true;
+    constexpr int64_t ms = 1'000'000;
+    constexpr int64_t requested = 30'000 * ms;
+    OpenMotion motion;
+    for (const int64_t leadMs : {-10LL, 0LL, 12LL, 24LL, 40LL}) {
+        config.gatherStartNs = requested + leadMs * ms;
+        for (bool gather : {true, false}) {
+            config.hasGather = gather;
+            float prevTotal = 0.f;
+            float prevReveal = 0.f;
+            float prevGather = 0.f;
+            for (int tick = 10; tick <= 40; ++tick) {
+                config.timeScale = tick * .05f;
+                motion.begin(config, anchor);
+                // Compact runs begin at their first frame; v3 gather runs
+                // can begin slightly before or after native request parsing.
+                const auto start = gather ? motion.startNs(requested + 2 * ms, requested)
+                                          : requested + 2 * ms;
+                const float lead = config.gatherMs();
+                const float reveal = motion.revealBudgetMs(start, requested);
+                const float wallMs = (start - requested) / float(ms) + lead + reveal;
+                assert(reveal > prevReveal && wallMs > prevTotal && wallMs <= 420.01f);
+                assert(!gather || lead > prevGather);
+                const auto end = motion.sample(lead + reveal, reveal);
+                assert(!end.genie.active && end.app.alpha == 1.f);
+                assert(std::abs(end.app.width - kWidth) < .01f);
+                assert(std::abs(end.app.height - kHeight) < .01f);
+                if (gather && leadMs == 24 && (tick == 10 || tick == 20 || tick == 40)) {
+                    const auto expected = tick == 10 ? 125.f : tick == 20 ? 187.f : 230.f;
+                    assert(std::abs(reveal - expected) < .01f);
+                }
+                prevTotal = wallMs;
+                prevReveal = reveal;
+                prevGather = lead;
+            }
+        }
+    }
+    std::puts("OpenMotion passed monotonic slider tempo, phase budgets and terminal live handoff");
+}
 }  // namespace
 
 int main() {
     checkOpenMotion();
     checkFunnel();
     checkSharedGatherDeadline();
+    checkOpeningTempoRange();
     return 0;
 }

@@ -30,6 +30,7 @@ import java.util.function.Consumer;
 import dev.island.iosanim.ModuleApplication;
 import dev.island.iosanim.R;
 import dev.island.iosanim.anim.IosProfile;
+import dev.island.iosanim.anim.NotificationOpenGatherMotion;
 import dev.island.iosanim.anim.RateCurve;
 import dev.island.iosanim.config.IslandPrefs;
 import io.github.libxposed.service.XposedService;
@@ -96,6 +97,7 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
                 IslandPrefs.DEFAULT_SPLIT_DURATION_SCALE, 0.5f, 2.0f, 0.05f, "×");
         addSlider(getString(R.string.open_duration_scale), IslandPrefs.KEY_OPEN_DURATION_SCALE,
                 IslandPrefs.DEFAULT_OPEN_DURATION_SCALE, 0.5f, 2.0f, 0.05f, "×");
+        label(getString(R.string.open_duration_detail));
         addSlider(getString(R.string.seed_position_percent), IslandPrefs.KEY_SEED_POSITION_PERCENT,
                 IslandPrefs.DEFAULT_SEED_POSITION_PERCENT, IslandPrefs.MIN_SEED_POSITION_PERCENT,
                 IslandPrefs.MAX_SEED_POSITION_PERCENT, 5f, "%");
@@ -176,6 +178,11 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
         } else {
             Consumer<Object> restore = controls.get(key);
             if (restore != null) restore.accept(values.get(key));
+            if (IslandPrefs.KEY_CARD_TILT.equals(key) || IslandPrefs.KEY_PROFILE.equals(key)
+                    || IslandPrefs.KEY_ENABLED.equals(key)) {
+                Consumer<Object> restoreOpen = controls.get(IslandPrefs.KEY_OPEN_DURATION_SCALE);
+                if (restoreOpen != null) restoreOpen.accept(values.get(IslandPrefs.KEY_OPEN_DURATION_SCALE));
+            }
         }
         if (miniWindow != null) {
             Object enabled = values.get(IslandPrefs.KEY_ENABLED);
@@ -252,6 +259,20 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
         root.addView(spinner);
     }
 
+    private String sliderTitle(String text, String key, float value, String unit) {
+        if (!IslandPrefs.KEY_OPEN_DURATION_SCALE.equals(key)) return text + " " + trim(value) + " " + unit;
+        if (preferences != null
+                && (!preferences.getBoolean(IslandPrefs.KEY_ENABLED, IslandPrefs.DEFAULT_ENABLED)
+                || preferences.getInt(IslandPrefs.KEY_PROFILE, IslandPrefs.DEFAULT_PROFILE) == IslandPrefs.PROFILE_NATIVE)) {
+            return getString(R.string.open_duration_native, text);
+        }
+        if (preferences == null || preferences.getBoolean(IslandPrefs.KEY_CARD_TILT, IslandPrefs.DEFAULT_CARD_TILT)) {
+            return getString(R.string.open_duration_genie_value, text,
+                    NotificationOpenGatherMotion.nominalExpandedMs(value));
+        }
+        return getString(R.string.open_duration_legacy_value, text, trim(value));
+    }
+
     private void addSlider(String text, String key, float fallback, float min, float max,
                            float step, String unit) {
         final TextView title = label(text);
@@ -261,7 +282,7 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
         controls.put(key, value -> {
             float current = value instanceof Float saved && saved >= min && saved <= max ? saved : fallback;
             bar.setProgress(Math.round((current - min) / step));
-            title.setText(text + " " + trim(current) + " " + unit);
+            title.setText(sliderTitle(text, key, current, unit));
             if (IslandPrefs.KEY_DURATION_SCALE.equals(key) && curveEditor != null) {
                 curveEditor.setDurationMs(baseDurationMs * current);
                 updateCurveDetail(curveEditor.getCurve(), curveEditor.getSelectedIndex());
@@ -276,7 +297,7 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 if (!fromUser) return;
                 float current = min + progress * step;
-                title.setText(text + " " + trim(current) + " " + unit);
+                title.setText(sliderTitle(text, key, current, unit));
                 if (IslandPrefs.KEY_DURATION_SCALE.equals(key) && curveEditor != null) {
                     curveEditor.setDurationMs(baseDurationMs * current);
                     updateCurveDetail(curveEditor.getCurve(), curveEditor.getSelectedIndex());
@@ -307,7 +328,8 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
     }
 
     private void addRateCurveEditor() {
-        addHeader("动画速率曲线");
+        addHeader("回岛速率曲线");
+        label("只影响应用回到岛，不影响点击通知打开应用");
         label("速率预设");
         presetSpinner = new Spinner(this);
         ArrayAdapter<String> presetAdapter = new ArrayAdapter<>(this,

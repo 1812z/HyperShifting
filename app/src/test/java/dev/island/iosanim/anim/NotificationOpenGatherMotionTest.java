@@ -30,16 +30,25 @@ public class NotificationOpenGatherMotionTest {
         assertTrue(handoff.alpha < 1f && handoff.alpha > 0f);
         PillRect gone = NotificationOpenGatherMotion.sample(EXPANDED, target, duration + 16f, duration);
         assertEquals(0f, gone.alpha, .001f);
-        assertEquals(150f, NotificationOpenGatherMotion.durationMs(1f), .001f);
-        assertEquals(205f, NotificationOpenGatherMotion.durationMs(2f), .001f);
+        assertEquals(75f, NotificationOpenGatherMotion.durationMs(.5f), .001f);
+        assertEquals(130f, NotificationOpenGatherMotion.durationMs(1f), .001f);
+        assertEquals(150f, NotificationOpenGatherMotion.durationMs(2f), .001f);
     }
 
     @Test public void shareAnAbsoluteRevealBoundaryWithoutScalingTheOneFrameFade() {
         var timeline = new NotificationOpenGatherMotion.Timeline(1_024_000_000L,
                 NotificationOpenGatherMotion.durationMs(1.5f));
         assertEquals(-24f, timeline.elapsedMsAt(1_000_000_000L), .001f);
-        assertEquals(1_245_000_000L, timeline.revealNs());
-        assertEquals(221f, timeline.totalMs(), .001f);
+        assertEquals(1_180_000_000L, timeline.revealNs());
+        assertEquals(156f, timeline.totalMs(), .001f);
+    }
+
+    @Test public void displayedDurationMatchesTheNativeOpeningSchedule() {
+        assertEquals(216, NotificationOpenGatherMotion.nominalExpandedMs(.5f));
+        assertEquals(333, NotificationOpenGatherMotion.nominalExpandedMs(1f));
+        assertEquals(396, NotificationOpenGatherMotion.nominalExpandedMs(2f));
+        assertEquals(365, NotificationOpenGatherMotion.nominalExpandedMs(1.5f));
+        assertEquals(333, NotificationOpenGatherMotion.nominalExpandedMs(Float.NaN));
     }
 
     @Test public void rejectsInvalidGeometryAndUsesSmallerCenteredFallback() {

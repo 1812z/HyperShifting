@@ -9,10 +9,13 @@ namespace island {
 namespace {
 
 constexpr float kOpenDurationMs = 480.f;
-// Home keeps ownership of the opening WM leash and its frame cadence. Do
-// not ask our timeline to play past the launcher's own animation. Target
-// an exact fullscreen handoff ahead of the nominal 480 ms native endpoint.
-constexpr float kOpeningLeashBudgetMs = 420.f;
+// Home owns the opening WM leash and its frame cadence. Our tree doesn't
+// expose a verified duration setter, so do not promise the nominal duration
+// of the returning path. Target fullscreen before Home can take over.
+float openingTargetMs(float scale) {
+    const float s = std::clamp(scale, .5f, 2.f);
+    return s <= 1.f ? 240.f + (s - .5f) * 234.f : 357.f + (s - 1.f) * 63.f;
+}
 constexpr float kOpenDecayK = 0.6f;
 
 constexpr float kStartWidth = 0.28f;
@@ -94,7 +97,7 @@ void OpenMotion::begin(const OpenMotionConfig& config, const OpenAnchor& anchor)
 }
 
 float OpenMotion::durationMs() const {
-    return kOpenDurationMs * config_.scale();
+    return config_.cardTilt ? openingTargetMs(config_.scale()) : kOpenDurationMs * config_.scale();
 }
 
 int64_t OpenMotion::startNs(int64_t firstFrameNs, int64_t requestedNs) const {
@@ -109,7 +112,7 @@ float OpenMotion::revealBudgetMs(int64_t startedNs, int64_t requestedNs) const {
     const float sinceRequest = (startedNs - requestedNs) / 1e6f;
     const float lead = config_.gatherMs();
     const float desired = durationMs() - lead;
-    return std::clamp(kOpeningLeashBudgetMs - sinceRequest - lead, 0.f, desired);
+    return std::clamp(desired - sinceRequest, 0.f, desired);
 }
 
 FlightFrame OpenMotion::sample(float elapsedMs, float revealBudgetMs) const {

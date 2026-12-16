@@ -22,8 +22,13 @@ struct OpenMotionConfig {
     float gatherMs() const {
         // SystemUI presents the compact card for one fixed frame before
         // removing it. No app pixels or blur are allowed behind that frame.
-        return cardTilt && hasGather ? std::min(205.f, 150.f * scale()) +
-                                                 (gatherStartNs ? 16.f : 0.f) : 0.f;
+        if (!cardTilt || !hasGather) return 0.f;
+        // Keep this piecewise timing in sync with NotificationOpenGatherMotion.
+        // Reserve more time for the actual window reveal as the slider slows.
+        const float s = std::clamp(scale(), .5f, 2.f);
+        const float gather = s <= 1.f ? 75.f + (s - .5f) * 110.f
+                                     : 130.f + (s - 1.f) * 20.f;
+        return gather + (gatherStartNs ? 16.f : 0.f);
     }
 };
 
