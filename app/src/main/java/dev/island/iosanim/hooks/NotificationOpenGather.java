@@ -31,15 +31,14 @@ final class NotificationOpenGather {
         final long preparedAt;
         final RenderNode recording;
         final PillRect start, end;
-        final float durationMs;
         final RectF drawRect = new RectF();
         final Path clip = new Path();
-        volatile boolean accepted;
+        volatile NotificationOpenGatherMotion.Timeline timeline;
         boolean openEvent; // Main thread only.
-        volatile long startedAt = -1;
+        boolean playing; // Main thread only.
 
         Capture(View window, View owner, String packageName, long now, RenderNode recording,
-                PillRect start, PillRect end, float durationMs) {
+                PillRect start, PillRect end) {
             this.window = new WeakReference<>(window);
             this.owner = new WeakReference<>(owner);
             this.packageName = packageName;
@@ -47,12 +46,11 @@ final class NotificationOpenGather {
             this.recording = recording;
             this.start = start;
             this.end = end;
-            this.durationMs = durationMs;
         }
     }
 
     boolean prepare(View window, View owner, View container, String packageName, PillRect drawn,
-            Rect compact, float openScale) {
+            Rect compact) {
         cancel();
         if (window.getRootView().getLayoutParams() instanceof WindowManager.LayoutParams lp
                 && (lp.flags & WindowManager.LayoutParams.FLAG_SECURE) != 0) return false;
@@ -86,10 +84,10 @@ final class NotificationOpenGather {
         if (!node.hasDisplayList()) return false;
         Capture capture = new Capture(window, owner, packageName, SystemClock.uptimeMillis(), node,
                 new PillRect(left, top, left + width, top + height, Math.min(28f * density, height * .5f), 1f),
-                end, NotificationOpenGatherMotion.durationMs(openScale));
+                end);
         pending.set(capture);
         main.postDelayed(() -> {
-            if (capture.startedAt < 0) cancel(capture);
+            if (!capture.playing) cancel(capture);
         }, MAX_PREPARE_AGE_MS);
         return true;
     }
@@ -100,9 +98,9 @@ final class NotificationOpenGather {
                 && capture.window.get() != null && capture.owner.get() != null ? capture : null;
     }
 
-    void accept(Capture capture) {
-        if (preparedCapture() != capture) return;
-        capture.accepted = true;
+    void accept(Capture capture, NotificationOpenGatherMotion.Timeline timeline) {
+        if (preparedCapture() != capture || capture.timeline != null) return;
+        capture.timeline = timeline;
         main.post(() -> startIfReady(capture));
     }
 
@@ -115,30 +113,37 @@ final class NotificationOpenGather {
     }
 
     private void startIfReady(Capture capture) {
-        if (preparedCapture() != capture || !capture.accepted || !capture.openEvent
-                || capture.startedAt >= 0) return;
+        NotificationOpenGatherMotion.Timeline timeline = capture.timeline;
+        if (preparedCapture() != capture || timeline == null || !capture.openEvent || capture.playing) return;
+        long remainingNs = timeline.revealNs() - System.nanoTime();
+        if (remainingNs <= 0L) {
+            cancel(capture);
+            return;
+        }
         View window = capture.window.get();
         if (window == null || !window.isAttachedToWindow()) {
             cancel(capture);
             return;
         }
-        capture.startedAt = SystemClock.uptimeMillis();
+        capture.playing = true;
         window.invalidate();
-        main.postDelayed(() -> cancel(capture), Math.round(capture.durationMs) + 32L);
+        main.postDelayed(() -> cancel(capture), (remainingNs + 999_999L) / 1_000_000L);
     }
 
     void draw(Object host, Canvas canvas) {
         Capture capture = pending.get();
-        if (capture == null || capture.startedAt < 0 || capture.window.get() != host) return;
+        if (capture == null || !capture.playing || capture.window.get() != host) return;
+        NotificationOpenGatherMotion.Timeline timeline = capture.timeline;
+        if (timeline == null) return;
         View window = (View) host;
-        long elapsed = SystemClock.uptimeMillis() - capture.startedAt;
+        float elapsed = timeline.elapsedMsAt(System.nanoTime());
         if (!canvas.isHardwareAccelerated() || !window.isAttachedToWindow()
-                || elapsed >= capture.durationMs) {
+                || elapsed >= timeline.totalMs()) {
             cancel(capture);
             return;
         }
         PillRect pose = NotificationOpenGatherMotion.sample(capture.start, capture.end,
-                elapsed, capture.durationMs);
+                elapsed, timeline.gatherMs());
         capture.drawRect.set(pose.left, pose.top, pose.right, pose.bottom);
         capture.clip.rewind();
         capture.clip.addRoundRect(capture.drawRect, pose.cornerRadius, pose.cornerRadius, Path.Direction.CW);
@@ -161,7 +166,7 @@ final class NotificationOpenGather {
     }
 
     private void cancel(Capture capture) {
-        if (pending.compareAndSet(capture, null) && capture.startedAt >= 0) {
+        if (pending.compareAndSet(capture, null)) {
             View window = capture.window.get();
             if (window != null) window.postInvalidateOnAnimation();
         }

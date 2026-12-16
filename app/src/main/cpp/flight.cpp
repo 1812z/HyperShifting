@@ -103,6 +103,7 @@ struct OpenFlight {
     OpenMotion motion;
     int64_t requested{};
     int64_t started{};
+    float revealBudgetMs{};
     unsigned frames{};
     bool log{};
 };
@@ -118,6 +119,12 @@ struct OpenReplyV2 {
     int32_t cornerRadius, holeX, holeY, holeWidth, holeHeight;
 };
 static_assert(sizeof(OpenReplyV2) == 44);
+struct OpenReplyV3 {
+    OpenReplyV2 config;
+    // Parcel writes the 64-bit time as eight bytes, without extra padding.
+    uint32_t startNsLo, startNsHi;
+};
+static_assert(sizeof(OpenReplyV3) == 52);
 constexpr int32_t kOpenMagic = 0x4F50454E;
 constexpr int32_t kOpenFlagLog = 1 << 0;
 constexpr int32_t kOpenFlagNoCardTilt = 1 << 1;
@@ -127,11 +134,13 @@ bool readOpenConfig(const AParcel* parcel, OpenMotionConfig& config, bool& log) 
     if (!parcel) return false;
     const int32_t size = AParcel_getDataSize(parcel);
     if (size % 4 != 0) return false;
-    constexpr int32_t lenV2 = sizeof(OpenReplyV2);
-    if (size >= lenV2 + 4) {
-        OpenReplyV2 r{};
-        if (AParcel_marshal(parcel, reinterpret_cast<uint8_t*>(&r), size - lenV2, lenV2) == STATUS_OK &&
-            r.magic == kOpenMagic && r.version == 2 &&
+    for (const int32_t version : {3, 2}) {
+        const int32_t len = version == 3 ? sizeof(OpenReplyV3) : sizeof(OpenReplyV2);
+        if (size < len + 4) continue;
+        OpenReplyV3 wire{};
+        const auto& r = wire.config;
+        if (AParcel_marshal(parcel, reinterpret_cast<uint8_t*>(&wire), size - len, len) == STATUS_OK &&
+            r.magic == kOpenMagic && r.version == version &&
             !(r.flags & ~(kOpenFlagLog | kOpenFlagNoCardTilt | kOpenFlagHasGather)) &&
             r.screenWidth >= 320 && r.screenWidth < r.screenHeight && r.screenHeight <= 16384 &&
             r.timeScale >= 500 && r.timeScale <= 2000) {
@@ -140,6 +149,14 @@ bool readOpenConfig(const AParcel* parcel, OpenMotionConfig& config, bool& log) 
             config.timeScale = r.timeScale / 1000.f;
             config.cardTilt = !(r.flags & kOpenFlagNoCardTilt);
             config.hasGather = (r.flags & kOpenFlagHasGather) != 0;
+            if (version == 3 && config.cardTilt && config.hasGather) {
+                const uint64_t start = (static_cast<uint64_t>(wire.startNsHi) << 32) | wire.startNsLo;
+                const int64_t now = monotonicNanos();
+                if (!start || start > INT64_MAX ||
+                    static_cast<int64_t>(start) < now - 1'000'000'000LL ||
+                    static_cast<int64_t>(start) > now + 100'000'000LL) return false;
+                config.gatherStartNs = static_cast<int64_t>(start);
+            }
             if (r.cornerRadius > 0 && r.cornerRadius <= r.screenWidth / 2) {
                 config.screenCornerRadius = static_cast<float>(r.cornerRadius);
             }
@@ -609,17 +626,25 @@ bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth
         }
         anchor.islandTop = sourceHeight * .020f;
         openFlight.motion.begin(openFlight.config, anchor);
-        // Count time already spent gathering, but never skip the first reveal
-        // when the app was cold and its first usable buffer arrived late.
-        const auto leadNs = static_cast<int64_t>(openFlight.config.gatherMs() * 1e6f);
-        openFlight.started = std::max(openFlight.requested, now - leadNs);
+        openFlight.started = openFlight.motion.startNs(now, openFlight.requested);
+        if (openFlight.config.cardTilt) {
+            openFlight.revealBudgetMs =
+                    openFlight.motion.revealBudgetMs(openFlight.started, openFlight.requested);
+            if (openFlight.revealBudgetMs < 90.f) {
+                // The first usable frame was too late to fit a coherent
+                // reveal; keep this opening entirely on its live native path.
+                finishOpenLocked();
+                return false;
+            }
+        }
         if (openFlight.log) {
             __android_log_print(ANDROID_LOG_INFO, "IslandAnim",
                                 "Home open motion layer=%d native=%.0f,%.0f %.0fx%.0f r=%.0f a=%.2f "
-                                "anchor=%.0f,%.0f duration=%.1fms",
+                                "anchor=%.0f,%.0f duration=%.1fms gather=%.1fms revealBudget=%.1fms",
                                 static_cast<int32_t>(windowId), original.left, original.top,
                                 original.width, original.height, original.radius, original.alpha,
-                                anchor.centerX, anchor.islandBottom, openFlight.motion.durationMs());
+                                anchor.centerX, anchor.islandBottom, openFlight.motion.durationMs(),
+                                openFlight.config.gatherMs(), openFlight.revealBudgetMs);
         }
     }
     if (now - openFlight.started > 1'500'000'000LL) {
@@ -627,7 +652,8 @@ bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth
         return false;
     }
     ++openFlight.frames;
-    *output = openFlight.motion.sample((now - openFlight.started) / 1e6f);
+    *output = openFlight.motion.sample((now - openFlight.started) / 1e6f,
+                                       openFlight.revealBudgetMs);
     if (openFlight.log && openFlight.frames <= 60) {
         __android_log_print(ANDROID_LOG_INFO, "IslandAnim",
                             "Home open frame #%u t=%.1f native=%.0f,%.0f %.0fx%.0f a=%.2f -> "

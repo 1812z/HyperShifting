@@ -22,8 +22,24 @@ public class NotificationOpenGatherMotionTest {
         assertTrue(middle.height() < first.height() && middle.height() > last.height());
         assertEquals(1f, middle.alpha, .001f);
         assertEquals(target.width(), last.width(), .001f);
-        assertEquals(0f, last.alpha, .001f);
-        assertEquals(225f, NotificationOpenGatherMotion.durationMs(1.5f), .001f);
+        assertEquals(1f, last.alpha, .001f);
+        PillRect near = NotificationOpenGatherMotion.sample(EXPANDED, target, duration - 8f, duration);
+        assertEquals(1f, near.alpha, .001f);
+        PillRect handoff = NotificationOpenGatherMotion.sample(EXPANDED, target, duration + 8f, duration);
+        assertEquals(target.width(), handoff.width(), .001f);
+        assertTrue(handoff.alpha < 1f && handoff.alpha > 0f);
+        PillRect gone = NotificationOpenGatherMotion.sample(EXPANDED, target, duration + 16f, duration);
+        assertEquals(0f, gone.alpha, .001f);
+        assertEquals(150f, NotificationOpenGatherMotion.durationMs(1f), .001f);
+        assertEquals(205f, NotificationOpenGatherMotion.durationMs(2f), .001f);
+    }
+
+    @Test public void shareAnAbsoluteRevealBoundaryWithoutScalingTheOneFrameFade() {
+        var timeline = new NotificationOpenGatherMotion.Timeline(1_024_000_000L,
+                NotificationOpenGatherMotion.durationMs(1.5f));
+        assertEquals(-24f, timeline.elapsedMsAt(1_000_000_000L), .001f);
+        assertEquals(1_245_000_000L, timeline.revealNs());
+        assertEquals(221f, timeline.totalMs(), .001f);
     }
 
     @Test public void rejectsInvalidGeometryAndUsesSmallerCenteredFallback() {

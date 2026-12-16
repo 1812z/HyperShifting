@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import dev.island.iosanim.anim.IosProfile;
 import dev.island.iosanim.anim.RateCurve;
+import dev.island.iosanim.anim.NotificationOpenGatherMotion;
 import dev.island.iosanim.config.IslandPrefs;
 import io.github.libxposed.api.XposedInterface;
 
@@ -421,7 +422,8 @@ final class IslandFlightBridge {
         }
         int mode = prefs.getInt(IslandPrefs.KEY_PROFILE, IslandPrefs.DEFAULT_PROFILE);
         if (mode != IslandPrefs.PROFILE_TABLE && mode != IslandPrefs.PROFILE_SPRING) return false;
-        float duration = IslandPrefs.readOpenDurationScale(prefs);
+        int durationPermille = Math.round(IslandPrefs.readOpenDurationScale(prefs) * 1000f);
+        float duration = durationPermille / 1000f;
         WindowMetrics metrics = sysui.getSystemService(WindowManager.class).getMaximumWindowMetrics();
         Rect display = metrics.getBounds();
         if (display.width() >= display.height() || display.width() < 320) return false;
@@ -457,25 +459,30 @@ final class IslandFlightBridge {
                 flags |= OPEN_HAS_GATHER;
             }
         }
+        long gatherStartNs = gather == null ? 0L
+                : System.nanoTime() + NotificationOpenGatherMotion.PREPARE_DRAW_NS;
         int originalSize = reply.dataSize();
         try {
             reply.writeInt(OPEN_ANIM_MAGIC);
-            reply.writeInt(2);
+            reply.writeInt(gather == null ? 2 : 3);
             reply.writeInt(flags);
             reply.writeInt(display.width());
             reply.writeInt(display.height());
-            reply.writeInt(Math.round(duration * 1000f));
+            reply.writeInt(durationPermille);
             reply.writeInt(cornerRadius);
             reply.writeInt(holeX);
             reply.writeInt(holeY);
             reply.writeInt(holeW);
             reply.writeInt(holeH);
+            if (gather != null) reply.writeLong(gatherStartNs);
         } catch (Throwable failure) {
             reply.setDataSize(originalSize);
             reply.setDataPosition(originalSize);
             throw failure;
         }
-        if (gather != null) transitionHook.acceptNotificationGather(gather);
+        if (gather != null) transitionHook.acceptNotificationGather(gather,
+                new NotificationOpenGatherMotion.Timeline(gatherStartNs,
+                        NotificationOpenGatherMotion.durationMs(duration)));
         if ((flags & 1) != 0) {
             host.log(Log.INFO, "Home open target " + display.width() + "x" + display.height()
                     + " scale=" + duration + " corner=" + cornerRadius

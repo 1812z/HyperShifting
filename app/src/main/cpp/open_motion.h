@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+
 #include "flight.h"
 
 namespace island {
@@ -12,10 +14,16 @@ struct OpenMotionConfig {
     float holeX{}, holeY{}, holeWidth{}, holeHeight{};
     bool cardTilt{};
     bool hasGather{};
+    int64_t gatherStartNs{};  // SystemUI System.nanoTime(), v3 only.
+
+    float scale() const { return timeScale > 0.f ? timeScale : 1.f; }
 
     // Shared with SystemUI. Compact launches have no expanded notification to fold.
     float gatherMs() const {
-        return cardTilt && hasGather ? 150.f * (timeScale > 0.f ? timeScale : 1.f) : 0.f;
+        // SystemUI presents the compact card for one fixed frame before
+        // removing it. No app pixels or blur are allowed behind that frame.
+        return cardTilt && hasGather ? std::min(205.f, 150.f * scale()) +
+                                                 (gatherStartNs ? 16.f : 0.f) : 0.f;
     }
 };
 
@@ -42,8 +50,10 @@ struct OpenAnchor {
 class OpenMotion {
 public:
     void begin(const OpenMotionConfig& config, const OpenAnchor& anchor);
-    FlightFrame sample(float elapsedMs) const;
+    FlightFrame sample(float elapsedMs, float revealBudgetMs = 0.f) const;
     float durationMs() const;
+    int64_t startNs(int64_t firstFrameNs, int64_t requestedNs) const;
+    float revealBudgetMs(int64_t startedNs, int64_t requestedNs) const;
 
 private:
     OpenMotionConfig config_{};

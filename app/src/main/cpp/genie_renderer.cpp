@@ -1,5 +1,7 @@
 #include "genie_renderer.h"
 
+#include "genie_capture_quality.h"
+
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
@@ -1688,6 +1690,9 @@ private:
             return res;
         }
 
+        if (req.genie.opening && checkedOpeningGen_ == req.generation && !openingDrawable_) {
+            return res;
+        }
         SlotBuffer& slot = slots_[nextSlot_];
         nextSlot_ = (nextSlot_ + 1) % kSlotCount;
         if (!slot.fbo || !slot.ahb) return res;
@@ -1765,14 +1770,28 @@ private:
             gles_.drawArrays(GL_TRIANGLE_STRIP, 0, 4);
             gles_.disableVertexAttribArray(static_cast<GLuint>(aPosLoc_));
             if (g.opening && checkedOpeningGen_ != req.generation) {
-                // A cold launch may not have a drawable child yet. Validate
-                // coverage once on the worker; never hide the live app for
-                // an empty snapshot. Never collect/log opening pixel colors.
-                uint8_t pixel[4]{};
-                gles_.readPixels(newDirty.x + newDirty.w / 2, newDirty.y + newDirty.h / 2,
-                                 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+                // Some first launching buffers have opacity but no content.
+                // Probe only the first usable frame, locally on the worker
+                // with no logging or retained pixels; never cover the live
+                // app with a flat or transparent capture.
+                CaptureProbe probe{};
+                for (size_t row = 0; row < 3; ++row) {
+                    const float v = .23f + .27f * row;
+                    const float py = g.topY + v * (g.botY - g.topY);
+                    const float p = std::pow(v, .78f);
+                    const float s = p * p * (3.f - 2.f * p);
+                    const float cx = g.topCenterX + (g.botCenterX - g.topCenterX) * s;
+                    const float width = g.topWidth + (g.botWidth - g.topWidth) * s;
+                    for (size_t col = 0; col < 3; ++col) {
+                        const float px = cx + width * (-.26f + .26f * col);
+                        const int x = std::clamp(static_cast<int>(std::lround(px)), 0, fboW - 1);
+                        const int y = std::clamp(static_cast<int>(std::lround(py)), 0, fboH - 1);
+                        gles_.readPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+                                         probe[row * 3 + col].data());
+                    }
+                }
                 checkedOpeningGen_ = req.generation;
-                openingDrawable_ = pixel[3] >= 128.f * g.alpha;
+                openingDrawable_ = hasVisibleCaptureContent(probe, g.alpha);
             }
             if (!g.opening && !loggedDrawDiag_) {
                 loggedDrawDiag_ = true;
@@ -2031,9 +2050,9 @@ void triggerGenieStandalone(uint64_t generation) {
 }
 
 void startGenieCapture(uint64_t generation, const void* appSurface, float sourceWidth,
-                       float sourceHeight, float screenWidth, float screenHeight) {
+                       float sourceHeight, float screenWidth, float screenHeight, bool opening) {
     instance().startCapture(generation, appSurface, sourceWidth, sourceHeight, screenWidth,
-                            screenHeight);
+                            screenHeight, opening);
 }
 
 bool renderGenieOverlay(void* transaction, uint64_t generation, const void* appSurface,

@@ -324,6 +324,13 @@ bool applyIslandOpenParams(void* transaction, uint8_t* data) {
     if (output.preserveAppTransform || !activeIslandOpen(&current) ||
         current.generation != gate.generation) return false;
     if (!writeLayer(transaction, data, layer, output.app, false)) return false;
+    if (gate.cardTilt && output.genie.active && output.app.alpha == 0.f) {
+        // The worker may prepare the app texture but must not touch any
+        // visible layer while SystemUI gathers its notification.
+        startGenieCapture(gate.generation, layer.surface, layer.sourceWidth, layer.sourceHeight,
+                          gate.screenWidth, gate.screenHeight, /*opening=*/true);
+        return true;
+    }
     if (gate.cardTilt && output.genie.active) {
         const bool rendered = renderGenieOverlay(transaction, gate.generation, layer.surface,
                                                  output.app, output.genie, layer.sourceWidth,
@@ -338,8 +345,12 @@ bool applyIslandOpenParams(void* transaction, uint8_t* data) {
     } else if (gate.cardTilt) {
         clearGenieOverlay(transaction, gate.generation);
     }
-    setAppBlur(transaction, layer.surface, layer.id, output.blurRadius, gate.generation,
-               output.displayBlurRadius, layer.sourceWidth, layer.sourceHeight);
+    if (!gate.cardTilt) {
+        // Preserve legacy tilt-off behavior. Tilt-on only blurs the captured
+        // incoming texture, with a sharp live fallback when capture fails.
+        setAppBlur(transaction, layer.surface, layer.id, output.blurRadius, gate.generation,
+                   output.displayBlurRadius, layer.sourceWidth, layer.sourceHeight);
+    }
     return true;
 }
 

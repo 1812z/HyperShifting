@@ -26,6 +26,7 @@ import dev.island.iosanim.anim.IslandMetaballMath;
 import dev.island.iosanim.anim.IslandMetaballMath.PillRect;
 import dev.island.iosanim.anim.IslandSingleAppearMotion;
 import dev.island.iosanim.anim.IslandSplitMotion;
+import dev.island.iosanim.anim.NotificationOpenGatherMotion;
 import dev.island.iosanim.config.IslandPrefs;
 import io.github.libxposed.api.XposedInterface;
 
@@ -446,8 +447,7 @@ final class IslandTransitionMotionHook {
             Object compactOwner = sym.mGetCurrentBigIslandState.invoke(window);
             Rect compact = compactOwner instanceof View compactView && compactView != owner
                     ? (Rect) sym.splitApi.bigRect.invoke(compactView, Boolean.TRUE) : null;
-            return notificationGather.prepare(window, owner, container, pkg, visual, compact,
-                    IslandPrefs.readOpenDurationScale(host.preferences()));
+            return notificationGather.prepare(window, owner, container, pkg, visual, compact);
         } catch (Throwable error) {
             notificationGather.cancel();
             host.log(Log.WARN, "Expanded notification gather unavailable", error);
@@ -459,8 +459,9 @@ final class IslandTransitionMotionHook {
         return notificationGather.preparedCapture();
     }
 
-    void acceptNotificationGather(NotificationOpenGather.Capture capture) {
-        notificationGather.accept(capture);
+    void acceptNotificationGather(NotificationOpenGather.Capture capture,
+            NotificationOpenGatherMotion.Timeline timeline) {
+        notificationGather.accept(capture, timeline);
     }
 
     private boolean isOpenTiltEnabled() {

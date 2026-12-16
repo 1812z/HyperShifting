@@ -9,6 +9,10 @@ namespace island {
 namespace {
 
 constexpr float kOpenDurationMs = 480.f;
+// Home keeps ownership of the opening WM leash and its frame cadence. Do
+// not ask our timeline to play past the launcher's own animation. Target
+// an exact fullscreen handoff ahead of the nominal 480 ms native endpoint.
+constexpr float kOpeningLeashBudgetMs = 420.f;
 constexpr float kOpenDecayK = 0.6f;
 
 constexpr float kStartWidth = 0.28f;
@@ -50,31 +54,34 @@ float progress(float t) {
 // The lower edge leads, then the neck catches up before the snapshot gives
 // way to the live surface. The live card always tracks the same bounding box
 // so a renderer/capture failure cannot leave a hole in the transition.
-FlightFrame sampleOpeningFunnel(const OpenMotionConfig& c, const OpenAnchor& anchor, float u) {
+FlightFrame sampleOpeningFunnel(const OpenMotionConfig& c, const OpenAnchor& anchor, float u,
+                               float revealMs, float revealDurationMs) {
     const float w = c.screenWidth;
     const float h = c.screenHeight;
     const float holeBottom = c.holeY + c.holeHeight * .5f;
     const float start = holeBottom > 0.f ? std::clamp(holeBottom, .02f * h, .055f * h)
                                          : std::clamp(anchor.islandTop, .02f * h, .045f * h);
     const float fromX = c.holeX > 0.f ? c.holeX : (anchor.centerX > 0.f ? anchor.centerX : w * .5f);
-    const float expansion = 1.f - std::pow(1.f - smooth(0.f, 1.f, u), 2.f);
+    const float expansion = 1.f - std::pow(1.f - smooth(0.f, 1.f, u), 2.5f);
     const float width = w * mix(.19f, 1.f, expansion);
     const float height = mix(.036f * h, width * h / w, smooth(0.f, .35f, u));
-    const float top = (start + .033f * h * smooth(0.f, .24f, u)) * (1.f - expansion);
+    const float top = (start + .045f * h * smooth(0.f, .24f, u)) * (1.f - expansion);
     const float cx = mix(std::clamp(fromX, .4f * w, .6f * w), w * .5f, expansion);
     const float screenCorner = c.screenCornerRadius > 0.f ? c.screenCornerRadius : .095f * w;
     const float radius = std::min({width * .5f, height * .5f, mix(.085f * w, screenCorner, expansion)});
-    const float alpha = smooth(0.f, .115f, u);
-    const float blur = std::clamp(c.initialBlur * w * .022f, 0.f, 150.f) *
-                       (1.f - smooth(.035f, .64f, u));
+    const float alpha = smooth(0.f, std::min(35.f * c.scale(), .19f * revealDurationMs), revealMs);
+    // Ramp on only once there is an incoming image; the long ease to zero
+    // completes before the overlay starts blending into the sharp live app.
+    const float blur = std::clamp(c.initialBlur * w * .020f, 0.f, 150.f) *
+                       smooth(0.f, .08f, u) * (1.f - smooth(.08f, .78f, u));
 
     FlightFrame out{};
     out.app = {cx - .5f * width, top, width, height, radius, alpha, 0.f, 0.f, 0.f, 1.f, 0.f};
-    out.displayBlurRadius = static_cast<int>(std::round(blur));
-    out.blurRadius = static_cast<int>(std::round(std::min(150.f, blur * w / width)));
-    const float neck = mix(.19f * w, width, smooth(.12f, .66f, u));
-    const float fade = 1.f - smooth(.66f, .80f, u);
-    out.genie = {u < .80f, top, top + height, cx, neck, cx, width, radius, alpha * fade,
+    const float neck = mix(.19f * w, width, smooth(.12f, .74f, u));
+    const float fade = 1.f - smooth(.78f, .88f, u);
+    // Do not request the display blur layer in this mode. It would blur
+    // everything behind the app, including the outgoing notification.
+    out.genie = {u < .88f, top, top + height, cx, neck, cx, width, radius, alpha * fade,
                  0.f, 1.f, true, blur};
     return out;
 }
@@ -87,13 +94,30 @@ void OpenMotion::begin(const OpenMotionConfig& config, const OpenAnchor& anchor)
 }
 
 float OpenMotion::durationMs() const {
-    return kOpenDurationMs * (config_.timeScale > 0.f ? config_.timeScale : 1.f);
+    return kOpenDurationMs * config_.scale();
 }
 
-FlightFrame OpenMotion::sample(float elapsedMs) const {
+int64_t OpenMotion::startNs(int64_t firstFrameNs, int64_t requestedNs) const {
+    // A late cold app buffer cannot replay the gather. It may still render a
+    // complete reveal, without ever opening before the absolute deadline.
+    const auto leadNs = static_cast<int64_t>(config_.gatherMs() * 1e6f + .5f);
+    const auto anchor = config_.gatherStartNs ? config_.gatherStartNs : requestedNs;
+    return std::max(anchor, firstFrameNs - leadNs);
+}
+
+float OpenMotion::revealBudgetMs(int64_t startedNs, int64_t requestedNs) const {
+    const float sinceRequest = (startedNs - requestedNs) / 1e6f;
+    const float lead = config_.gatherMs();
+    const float desired = durationMs() - lead;
+    return std::clamp(kOpeningLeashBudgetMs - sinceRequest - lead, 0.f, desired);
+}
+
+FlightFrame OpenMotion::sample(float elapsedMs, float revealBudgetMs) const {
     if (config_.cardTilt) {
         const float lead = config_.gatherMs();
-        return sampleOpeningFunnel(config_, anchor_, unit((elapsedMs - lead) / (durationMs() - lead)));
+        const float revealMs = std::max(0.f, elapsedMs - lead);
+        const float duration = revealBudgetMs > 0.f ? revealBudgetMs : durationMs() - lead;
+        return sampleOpeningFunnel(config_, anchor_, unit(revealMs / duration), revealMs, duration);
     }
     const float screenWidth = config_.screenWidth;
     const float screenHeight = config_.screenHeight;

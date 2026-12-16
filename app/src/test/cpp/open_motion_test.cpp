@@ -97,9 +97,10 @@ void checkFunnel() {
             motion.begin(config, anchor);
             const float lead = config.gatherMs();
             const float duration = motion.durationMs();
-            assert(lead == (gather ? 150.f * scale : 0.f));
+            assert(lead == (gather ? std::min(205.f, 150.f * scale) : 0.f));
             const auto seed = motion.sample(lead * .9f);
             assert(seed.app.alpha == 0.f && seed.genie.alpha == 0.f);
+            assert(seed.genie.blurPx == 0.f && seed.blurRadius == 0 && seed.displayBlurRadius == 0);
             assert(std::abs(seed.genie.topY - 96.f) < .01f);
             assert(std::abs(seed.genie.topCenterX - config.holeX) < .01f);
             assert(std::abs(seed.genie.topWidth - seed.genie.botWidth) < .01f);
@@ -107,7 +108,7 @@ void checkFunnel() {
             assert(flare.genie.active && flare.genie.opening && flare.genie.alpha == 1.f);
             assert(flare.genie.topWidth < .7f * flare.genie.botWidth);
             assert(flare.genie.topY > seed.genie.topY && flare.genie.botY > seed.genie.botY);
-            assert(flare.genie.blurPx > 0.f && flare.blurRadius > 0);
+            assert(flare.genie.blurPx > 0.f && flare.blurRadius == 0 && flare.displayBlurRadius == 0);
             auto prev = seed;
             bool crossfade = false;
             for (int i = 1; i <= 1000; ++i) {
@@ -116,7 +117,12 @@ void checkFunnel() {
                 assert(g.topWidth <= g.botWidth + .01f && g.topWidth >= prev.genie.topWidth - .01f);
                 assert(g.botWidth >= prev.genie.botWidth - .01f);
                 assert(g.botY >= prev.genie.botY - .01f);
-                assert(g.blurPx <= prev.genie.blurPx + .01f && g.blurPx >= 0.f);
+                assert(g.blurPx >= 0.f && f.blurRadius == 0 && f.displayBlurRadius == 0);
+                if (i <= 80) {
+                    assert(g.blurPx >= prev.genie.blurPx - .01f);
+                } else {
+                    assert(g.blurPx <= prev.genie.blurPx + .01f);
+                }
                 assert(f.app.alpha >= prev.app.alpha && f.app.alpha <= 1.f);
                 assert(f.app.top >= 0.f && f.app.top + f.app.height <= kHeight + .01f);
                 assert(std::abs(f.app.width - g.botWidth) < .01f);
@@ -146,10 +152,64 @@ void checkFunnel() {
     assert(motion.sample(0.f).app.alpha > .8f);
     std::puts("OpenMotion passed gather, funnel, blur, live handoff and fallback checks");
 }
+void checkSharedGatherDeadline() {
+    const OpenAnchor anchor{430.f, kWidth * .5f, .02f * kHeight};
+    OpenMotionConfig config{kWidth, kHeight, 1.f, 1.f, 116.f};
+    config.cardTilt = true;
+    config.hasGather = true;
+    constexpr int64_t ms = 1'000'000;
+    constexpr int64_t requested = 30'000 * ms;
+    config.gatherStartNs = requested + 24 * ms;
+    OpenMotion motion;
+    for (const float scale : {.5f, 1.f, 2.f}) {
+        config.timeScale = scale;
+        motion.begin(config, anchor);
+        const auto lead = static_cast<int64_t>(std::min(205.f, 150.f * scale) + 16.f) * ms;
+        const int64_t reveal = config.gatherStartNs + lead;
+        for (const int64_t firstFrame : {requested, config.gatherStartNs + 12 * ms, reveal}) {
+            const auto start = motion.startNs(firstFrame, requested);
+            assert(start == config.gatherStartNs);
+            for (int64_t t = firstFrame; t <= reveal; t += ms) {
+                const auto f = motion.sample(float(t - start) / float(ms));
+                assert(f.app.alpha == 0.f && f.genie.alpha == 0.f && f.genie.blurPx == 0.f);
+                assert(f.blurRadius == 0 && f.displayBlurRadius == 0);
+            }
+            const auto rising = motion.sample(float(reveal + 3 * ms - start) / float(ms));
+            const auto later = motion.sample(float(reveal + 6 * ms - start) / float(ms));
+            assert(rising.app.alpha > 0.f && later.app.alpha > rising.app.alpha);
+            assert(rising.genie.blurPx > 0.f && later.genie.blurPx > rising.genie.blurPx);
+        }
+        const int64_t coldFirstFrame = reveal + 120 * ms;
+        auto start = motion.startNs(coldFirstFrame, requested);
+        assert(start == coldFirstFrame - lead);
+        assert(motion.sample(float(coldFirstFrame - start) / float(ms)).app.alpha == 0.f);
+        assert(motion.sample(float(coldFirstFrame + 3 * ms - start) / float(ms)).app.alpha > 0.f);
+
+        // Simulate Home's fixed lifetime with 60Hz sampling, even at 2x.
+        // Fullscreen and overlay-free before its end callback, without a
+        // large width/height change on the last frame before handoff.
+        start = motion.startNs(requested + 5 * ms, requested);
+        const float budget = motion.revealBudgetMs(start, requested);
+        const auto end = requested + 420 * ms;
+        assert(budget >= 90.f);
+        const auto lastFrame = motion.sample(float(end - start) / float(ms), budget);
+        const auto prevFrame = motion.sample(float(end - 17 * ms - start) / float(ms), budget);
+        assert(lastFrame.app.width >= kWidth - .01f && lastFrame.app.height >= kHeight - .01f);
+        assert(lastFrame.app.alpha == 1.f && !lastFrame.genie.active);
+        assert(!prevFrame.genie.active && lastFrame.app.width - prevFrame.app.width < .005f * kWidth);
+        for (int i = 1; i < 4; ++i) {
+            const auto tail = motion.sample(float(end + i * 17 * ms - start) / float(ms), budget);
+            assert(tail.app.width == lastFrame.app.width && !tail.genie.active);
+        }
+        assert(motion.revealBudgetMs(motion.startNs(requested + 415 * ms, requested), requested) < 90.f);
+    }
+    std::puts("OpenMotion passed synchronized clear gather, ramped texture-only blur and cold starts");
+}
 }  // namespace
 
 int main() {
     checkOpenMotion();
     checkFunnel();
+    checkSharedGatherDeadline();
     return 0;
 }
