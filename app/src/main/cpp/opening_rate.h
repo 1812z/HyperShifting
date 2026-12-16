@@ -44,17 +44,38 @@ struct OpeningRate {
         return std::clamp(a + blend * d + s * (1.f - s) * ((1.f - s) * m0 - s * m1), a, b);
     }
 
-    float iosPhase(float t, float durationScale = 1.f) const {
-        const float u = remap(t);
-        // Native reference pacing: ease into the pull, accelerate through
-        // expansion, then decelerate at the screen edges. The editor is a
-        // separate remap; the default editor preset leaves this curve intact.
-        const float p = u + u * (1.f - u) * (.55f * (2.f * u - 1.f) + .16f);
-        // At longer settings, avoid spending the extra time in an almost
-        // fullscreen pose. This monotone warp holds motion into the late phase
-        // without changing the path, its endpoints or the 1x setting.
-        const float slow = std::clamp(durationScale - 1.f, 0.f, 1.f);
-        return p - .50f * slow * p * (1.f - p);
+    static float referencePhase(float t) {
+        // Width landmarks from the user's 30 fps iOS reference, measured
+        // between initial reveal and full-screen handoff, then inverted
+        // through the existing opening geometry. Duplicate frames in the
+        // clip are not pauses: preserve their time but interpolate the pose.
+        constexpr float frames[]{0, 1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 24, 26};
+        constexpr float poses[]{0, .025f, .178f, .433f, .566f, .626f, .675f, .735f,
+                                .785f, .829f, .870f, .908f, .945f, .960f, 1.f};
+        constexpr int n = sizeof(frames) / sizeof(frames[0]);
+        const float frame = std::clamp(t, 0.f, 1.f) * frames[n - 1];
+        const auto tangent = [&](int j) {
+            if (j == 0 || j == n - 1) return 0.f;
+            const float dx0 = frames[j] - frames[j - 1], dx1 = frames[j + 1] - frames[j];
+            const float dy0 = (poses[j] - poses[j - 1]) / dx0;
+            const float dy1 = (poses[j + 1] - poses[j]) / dx1;
+            const float w0 = 2.f * dx1 + dx0, w1 = dx1 + 2.f * dx0;
+            return (w0 + w1) / (w0 / dy0 + w1 / dy1);
+        };
+        int i = 0;
+        while (i < n - 2 && frame > frames[i + 1]) ++i;
+        const float h = frames[i + 1] - frames[i];
+        const float x = (frame - frames[i]) / h;
+        const float a = poses[i], b = poses[i + 1];
+        const float blend = x * x * (3.f - 2.f * x);
+        return std::clamp(a + blend * (b - a) + h * x * (1.f - x) *
+                          ((1.f - x) * tangent(i) - x * tangent(i + 1)), a, b);
+    }
+
+    float iosPhase(float t) const {
+        // User presets remap reference time; duration scale sets the length
+        // of that interval elsewhere and does not redraw the curve.
+        return referencePhase(remap(t));
     }
 };
 

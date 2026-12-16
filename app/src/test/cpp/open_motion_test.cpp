@@ -105,26 +105,25 @@ void checkFunnel() {
             assert(std::abs(seed.genie.topCenterX - config.holeX) < .01f);
             assert(std::abs(seed.genie.topWidth - seed.genie.botWidth) < .01f);
             // Geometry tests compare physical phase independently of the clock.
-            const auto atDefaultPhaseTime = [&](float time) {
-                const float target = config.openingRate.iosPhase(time);
+            const auto atPhase = [&](float target) {
                 float lo = 0.f, hi = 1.f;
                 for (int i = 0; i < 24; ++i) {
                     const float mid = .5f * (lo + hi);
-                    if (config.openingRate.iosPhase(mid, scale) < target) lo = mid;
+                    if (config.openingRate.iosPhase(mid) < target) lo = mid;
                     else hi = mid;
                 }
                 return motion.sample(lead + .5f * (lo + hi) * (duration - lead));
             };
-            const auto flare = atDefaultPhaseTime(.32f);
-            assert(flare.genie.active && flare.genie.opening && flare.genie.alpha == 1.f);
+            const auto flare = atPhase(.32f);
+            assert(flare.genie.active && flare.genie.opening && flare.genie.alpha > 0.f);
             assert(flare.genie.topWidth < .82f * flare.genie.botWidth);
             assert(flare.genie.topY > seed.genie.topY && flare.genie.botY > seed.genie.botY);
             assert(flare.genie.blurPx > 0.f && flare.blurRadius == 0 && flare.displayBlurRadius == 0);
-            const auto middle = atDefaultPhaseTime(.50f);
-            const auto late = atDefaultPhaseTime(.75f);
-            const auto settle = atDefaultPhaseTime(.96f);
-            const auto drop = atDefaultPhaseTime(.16f);
-            const auto stretch = atDefaultPhaseTime(.34f);
+            const auto middle = atPhase(.54f);
+            const auto late = atPhase(.82f);
+            const auto settle = atPhase(.98f);
+            const auto drop = atPhase(.15f);
+            const auto stretch = atPhase(.34f);
             assert(drop.app.top > .13f * kHeight && drop.app.top < .16f * kHeight);
             assert(stretch.genie.botY > .74f * kHeight && stretch.genie.botY < .91f * kHeight);
             assert(middle.app.top < stretch.app.top && stretch.app.top < drop.app.top);
@@ -155,7 +154,7 @@ void checkFunnel() {
                 prev = f;
             }
             assert(crossfade);
-            const auto deepTilt = atDefaultPhaseTime(.82f);
+            const auto deepTilt = atPhase(.89f);
             assert(deepTilt.genie.active && deepTilt.genie.topWidth < deepTilt.genie.botWidth);
             assert(deepTilt.genie.alpha == 1.f);
             assert(!prev.genie.active && prev.app.alpha == 1.f && prev.blurRadius == 0);
@@ -278,8 +277,15 @@ void checkOpeningTempoRange() {
 void checkOpeningReferenceRate() {
     OpeningRate rate;
     assert(rate.iosPhase(0.f) == 0.f && rate.iosPhase(1.f) == 1.f);
-    assert(rate.iosPhase(.10f) < .10f && rate.iosPhase(.50f) > .50f);
-    assert(1.f - rate.iosPhase(.99f) < .006f);
+    assert(std::abs(rate.iosPhase(3.f / 26.f) - .178f) < .001f);
+    assert(std::abs(rate.iosPhase(5.f / 26.f) - .433f) < .001f);
+    assert(std::abs(rate.iosPhase(.5f) - .735f) < .001f);
+    const float early = rate.iosPhase(1.f / 26.f);
+    const float middle = rate.iosPhase(5.f / 26.f) - rate.iosPhase(4.f / 26.f);
+    const float late = rate.iosPhase(23.f / 26.f) - rate.iosPhase(22.f / 26.f);
+    const float stop = 1.f - rate.iosPhase(25.f / 26.f);
+    assert(early < middle && middle > late && late > stop);
+    assert(1.f - rate.iosPhase(.999f) < .0001f);
     int32_t samples[OpeningRate::kIntervals + 1]{};
     for (int i = 0; i <= OpeningRate::kIntervals; ++i) {
         samples[i] = i * i * OpeningRate::kFixedScale /
@@ -391,9 +397,9 @@ void checkVerifiedLeaseBudget() {
     const auto budget = motion.revealBudgetMs(startNs, requested);
     assert(motion.durationMs() == 615.f && budget == 425.f);
     const auto stillMoving = motion.sample(300.f, budget);
-    assert(stillMoving.app.width < .65f * kWidth && stillMoving.genie.active);
+    assert(stillMoving.app.width < .94f * kWidth && stillMoving.genie.active);
     assert(stillMoving.genie.botY > .50f * kHeight);
-    assert(motion.sample(166.f + .75f * budget, budget).app.width < .95f * kWidth);
+    assert(motion.sample(166.f + .75f * budget, budget).app.width < .99f * kWidth);
     const auto handoff = motion.sample(591.f, budget);
     assert(handoff.app.width == kWidth && !handoff.genie.active);
     config.provenLeashMs = 0.f;

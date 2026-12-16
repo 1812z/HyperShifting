@@ -189,8 +189,7 @@ FlightFrame OpenMotion::sample(float elapsedMs, float revealBudgetMs) const {
         const float revealMs = std::max(0.f, elapsedMs - lead);
         const float duration = revealBudgetMs > 0.f ? revealBudgetMs : durationMs() - lead;
         return sampleOpeningFunnel(config_, anchor_,
-                                   config_.openingRate.iosPhase(unit(revealMs / duration),
-                                                                 config_.scale()),
+                                   config_.openingRate.iosPhase(unit(revealMs / duration)),
                                    revealMs, duration);
     }
     const float screenWidth = config_.screenWidth;
