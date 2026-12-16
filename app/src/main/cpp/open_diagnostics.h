@@ -29,6 +29,8 @@ enum class OpenDiag : uint8_t {
     HostUnavailable,
     GenieLiveFallback,
     EndTiming,
+    StockBackgroundHeld,
+    LiveSelfBlur,
 };
 
 #ifndef NDEBUG

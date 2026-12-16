@@ -838,6 +838,69 @@ public:
         workerCv_.notify_one();
     }
 
+    OpeningGeniePreparation openingPreparation(uint64_t generation) {
+        if (!ready_ || lastStartedGen_.load(std::memory_order_acquire) != generation ||
+            openingFailedCaptureGen_.load(std::memory_order_acquire) == generation ||
+            (openingRejectedCaptureGen_.load(std::memory_order_acquire) == generation &&
+             openingRetriedGen_.load(std::memory_order_acquire) == generation)) {
+            return OpeningGeniePreparation::Unavailable;
+        }
+        const int64_t now = monotonicNanos();
+        std::lock_guard lock(stateLock_);
+        if (renderRes_.ok && renderRes_.ahb && renderRes_.generation == generation &&
+            now - renderRes_.queuedNs <= 34'000'000) return OpeningGeniePreparation::Ready;
+        return OpeningGeniePreparation::Pending;
+    }
+
+    void prepareOpening(uint64_t generation, const void* appSurface,
+                        const WindowFrame& appFrame, const GenieWarp& genie,
+                        float sourceWidth, float sourceHeight, float screenWidth,
+                        float screenHeight, float revealInMs) {
+        if (!ready_ || !appSurface || !genie.opening) return;
+        if (lastStartedGen_.load(std::memory_order_acquire) != generation) {
+            startCapture(generation, appSurface, sourceWidth, sourceHeight, screenWidth,
+                         screenHeight, /*opening=*/true);
+            return;
+        }
+        if (captureReadyGen_.load(std::memory_order_acquire) != generation) return;
+        if (openingRejectedCaptureGen_.load(std::memory_order_acquire) == generation) {
+            // Capture closer to reveal once, while Home still shows no app
+            // pixels. Never retry after the live app has been chosen.
+            if (revealInMs > 8.f && revealInMs <= 48.f &&
+                openingRetriedGen_.load(std::memory_order_acquire) < generation) {
+                startCapture(generation, appSurface, sourceWidth, sourceHeight, screenWidth,
+                             screenHeight, /*opening=*/true, /*refreshOpening=*/true);
+            }
+            return;
+        }
+        GenieWarp seed = genie;
+        seed.alpha = .12f;  // This becomes visible only if accepted at reveal.
+        seed.blurPx = seed.initialBlurPx;
+        float cropTop = 0.f;
+        float cropH = 1.f;
+        computeCrop(appFrame, seed, sourceWidth, sourceHeight, cropTop, cropH);
+        {
+            std::lock_guard lock(stateLock_);
+            if (captureReadyGen_.load(std::memory_order_acquire) != generation) return;
+            // A first job validates coverage/contrast, then refresh the ready
+            // projection close enough to the deadline to avoid a stale seed.
+            if (openingPreparedGen_ == generation && revealInMs > 42.f) return;
+            openingPreparedGen_ = generation;
+            renderReq_ = {++renderSeq_, generation, seed, cropTop, cropH, true, monotonicNanos()};
+            idleReleasePending_ = false;
+        }
+        workerCv_.notify_one();
+    }
+
+    void chooseLiveOpening(void* transaction, uint64_t generation) {
+        if (!ready_) return;
+        std::lock_guard overlayLock(overlayLock_);
+        if (!openingDecision_.allowsWarp(generation)) return;
+        if (overlayVisible_ && visibleGen_ == generation) hideOverlayLocked(transaction);
+        openingDecision_.chooseLive(generation);
+        noteOpenDiag(OpenDiag::GenieLiveFallback, 1);
+    }
+
     bool render(void* transaction, uint64_t generation, const void* appSurface,
                 const WindowFrame& appFrame, const GenieWarp& genie, float sourceWidth,
                 float sourceHeight, float screenWidth, float screenHeight) {
@@ -851,14 +914,6 @@ public:
             return false;
         }
         if (genie.opening && openingRejectedCaptureGen_.load(std::memory_order_acquire) == generation) {
-            // A first capture may be only the cold-start background. Retry
-            // once while the window still has room to reveal, never on a
-            // visible valid capture or a fullscreen app. The worker owns it.
-            if (appFrame.width < .48f * screenWidth && genie.alpha >= .04f &&
-                openingRetriedGen_.load(std::memory_order_acquire) < generation) {
-                startCapture(generation, appSurface, sourceWidth, sourceHeight, screenWidth,
-                             screenHeight, /*opening=*/true, /*refreshOpening=*/true);
-            }
             return false;
         }
 
@@ -866,20 +921,12 @@ public:
         const bool handoff = genie.opening && genie.alpha < appFrame.alpha;
         float projectedBlur = genie.blurPx;
         if (genie.opening) {
-            // Do not swap a late texture into a mostly visible live app.
             std::lock_guard overlayLock(overlayLock_);
-            if (openingFallbackGen_ == generation) return false;
+            if (!openingDecision_.allowsWarp(generation)) return false;
             projectedBlur = openingProjectionBlur(
                     genie.blurPx, genie.initialBlurPx, openingFirstGen_ == generation,
                     (nowNs - openingFirstNs_) / 1e6f);
-            if (!overlayVisible_ || visibleGen_ != generation) {
-                if (genie.alpha < .04f) return false;
-                if (appFrame.width > .58f * screenWidth) {
-                    openingFallbackGen_ = generation;
-                    noteOpenDiag(OpenDiag::GenieLiveFallback, 1);
-                    return false;
-                }
-            }
+
         }
 
         float cropTop = 0.f;
@@ -893,7 +940,8 @@ public:
             if (captureReadyGen_.load(std::memory_order_acquire) != generation) return false;
             seq = ++renderSeq_;
             if (genie.opening && renderRes_.ok && renderRes_.ahb &&
-                renderRes_.generation == generation && renderRes_.seq + 1 == seq &&
+                renderRes_.generation == generation && renderRes_.seq < seq &&
+                seq - renderRes_.seq <= 3 &&
                 matchesOpeningPose(renderRes_.pose, genie, screenWidth, screenHeight,
                                    (nowNs - renderRes_.queuedNs) / 1e6f, handoff)) {
                 res = renderRes_;
@@ -933,23 +981,24 @@ public:
 
         std::lock_guard overlayLock(overlayLock_);
         if (captureReadyGen_.load(std::memory_order_acquire) != generation ||
-            lastStartedGen_.load(std::memory_order_acquire) != generation) {
+            lastStartedGen_.load(std::memory_order_acquire) != generation ||
+            (genie.opening && !openingDecision_.allowsWarp(generation))) {
             if (res.fenceFd >= 0) close(res.fenceFd);
             return false;
         }
         const auto miss = [&] {
             if (!overlayVisible_ || visibleGen_ != generation) return false;
             if (!genie.opening) return true;
-            if (!handoff && !openingHeld_ &&
-                matchesOpeningPose(openingPresentedPose_, genie, screenWidth, screenHeight,
-                                   (nowNs - openingPresentedNs_) / 1e6f, false)) {
-                openingHeld_ = true;
+            if (openingDecision_.hold(generation,
+                    !handoff && matchesOpeningPose(openingPresentedPose_, genie, screenWidth,
+                                                  screenHeight,
+                                                  (nowNs - openingPresentedNs_) / 1e6f, false))) {
                 return true;
             }
             // Once the live surface is exposed, never switch back to warped
             // or stale imagery in this transition.
             hideOverlayLocked(transaction);
-            openingFallbackGen_ = generation;
+            openingDecision_.chooseLive(generation);
             noteOpenDiag(OpenDiag::GenieLiveFallback, 2);
             return false;
         };
@@ -1001,7 +1050,7 @@ public:
             }
             openingPresentedNs_ = res.queuedNs;
             openingPresentedPose_ = res.pose;
-            openingHeld_ = false;
+            openingDecision_.submitted(generation);
         }
         if (!loggedRenderOk_) {
             loggedRenderOk_ = true;
@@ -1986,6 +2035,9 @@ private:
             if (cap.pending) {
                 executeCapture(cap.generation, cap.layerHandle, cap.srcWidth, cap.srcHeight,
                                cap.fboWidth, cap.fboHeight, cap.opening);
+                if (cap.opening && captureReadyGen_.load(std::memory_order_acquire) != cap.generation) {
+                    openingFailedCaptureGen_.store(cap.generation, std::memory_order_release);
+                }
             }
             if (ren.pending) {
                 RenderResult res = executeRender(ren);
@@ -2019,6 +2071,7 @@ private:
     bool openingDrawable_{};
     std::atomic<uint64_t> openingRetriedGen_{};
     std::atomic<uint64_t> openingRejectedCaptureGen_{};
+    std::atomic<uint64_t> openingFailedCaptureGen_{};
     std::atomic<uint64_t> lastStartedGen_{0};
     std::atomic<uint64_t> captureReadyGen_{0};
     std::atomic<int32_t> fboWidth_{0};
@@ -2027,6 +2080,7 @@ private:
     CaptureRequest captureReq_{};
     RenderRequest renderReq_{};
     RenderResult renderRes_{};
+    uint64_t openingPreparedGen_{};  // Under stateLock_.
     bool idleReleasePending_{false};
     std::chrono::steady_clock::time_point idleDeadline_{};
     uint64_t standaloneGen_{0};
@@ -2036,9 +2090,9 @@ private:
     std::chrono::steady_clock::time_point nextStandaloneTick_{};
 
     std::mutex overlayLock_;
-    uint64_t openingFallbackGen_{}, openingFirstGen_{};
+    OpeningProjectionAdmission openingDecision_{};
+    uint64_t openingFirstGen_{};
     int64_t openingFirstNs_{};
-    bool openingHeld_{};
     int64_t openingPresentedNs_{};
     GenieWarp openingPresentedPose_{};
     void* overlaySurface_{nullptr};
@@ -2158,6 +2212,22 @@ void startGenieCapture(uint64_t generation, const void* appSurface, float source
                        float sourceHeight, float screenWidth, float screenHeight, bool opening) {
     instance().startCapture(generation, appSurface, sourceWidth, sourceHeight, screenWidth,
                             screenHeight, opening);
+}
+
+OpeningGeniePreparation openingGeniePreparation(uint64_t generation) {
+    return instance().openingPreparation(generation);
+}
+
+void prepareOpeningGenie(uint64_t generation, const void* appSurface,
+                         const WindowFrame& appFrame, const GenieWarp& genie,
+                         float sourceWidth, float sourceHeight, float screenWidth,
+                         float screenHeight, float revealInMs) {
+    instance().prepareOpening(generation, appSurface, appFrame, genie, sourceWidth, sourceHeight,
+                              screenWidth, screenHeight, revealInMs);
+}
+
+void chooseLiveOpeningGenie(void* transaction, uint64_t generation) {
+    instance().chooseLiveOpening(transaction, generation);
 }
 
 bool renderGenieOverlay(void* transaction, uint64_t generation, const void* appSurface,

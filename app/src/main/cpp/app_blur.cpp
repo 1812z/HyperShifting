@@ -1,8 +1,10 @@
 #include "app_blur.h"
+#include "open_diagnostics.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <iterator>
@@ -321,29 +323,73 @@ bool hasDisplayBlur() {
     return display.build != nullptr;
 }
 
-void setAppBlur(void* transaction, const void* surface, int32_t layerId, int radius,
-                uint64_t generation, int displayRadius, int width, int height) {
+namespace {
+void applyBlur(void* transaction, const void* surface, int32_t layerId, int radius,
+               uint64_t generation, int displayRadius, int width, int height, bool selfOnly) {
     if (!transaction || !surface || layerId < 0) return;
+#ifndef NDEBUG
+    // Report the first actual hit and first failed attempt once per opening.
+    const auto reportSelf = [selfOnly, radius, generation](bool applied) {
+        static thread_local uint64_t seenApplied{}, seenFailed{};
+        auto& seen = applied ? seenApplied : seenFailed;
+        if (selfOnly && radius > 0 && seen != generation) {
+            seen = generation;
+            noteOpenDiag(OpenDiag::LiveSelfBlur, applied ? 1 : 0, radius);
+        }
+    };
+#else
+    const auto reportSelf = [](bool) {};
+#endif
     if (radius <= 0 && displayRadius <= 0 && !drawing.load(std::memory_order_acquire)) return;
     std::lock_guard lock(blurLock);
     if (generation <= closedThrough || generation < layer.generation) return;
+    if (selfOnly && (!api.setRadius || layer.display)) {
+        reportSelf(false);
+        return;
+    }
     if (layer.surface && (layer.phase != Phase::Drawing || layer.generation != generation ||
                           layer.id != layerId)) return;
     if (!layer.surface) {
         if (display.build && width > 0 && height > 0 && displayRadius <= 0) return;
-        if (!retainSurface(transaction, surface, layerId, generation, radius, width, height)) return;
+        if (!retainSurface(transaction, surface, layerId, generation, radius, width, height)) {
+            reportSelf(false);
+            return;
+        }
     }
     const int amount = std::clamp(layer.display ? displayRadius : radius, 0, 150);
     layer.deadline = Clock::now() + kIdleTimeout;
     if (amount) {
         if (layer.display) display.setRadius(transaction, layer.surface, amount);
-        else api.setRadius(transaction, surface, amount);
+        else {
+            api.setRadius(transaction, surface, amount);
+            reportSelf(true);
+        }
     } else {
         clearRadius(transaction, layer);
         layer.phase = Phase::Restored;
         drawing.store(false, std::memory_order_release);
         wakeCleanup.notify_one();
     }
+}
+
+}  // namespace
+
+void setAppBlur(void* transaction, const void* surface, int32_t layerId, int radius,
+                uint64_t generation, int displayRadius, int width, int height) {
+    applyBlur(transaction, surface, layerId, radius, generation, displayRadius, width, height, false);
+}
+
+void setOpeningLiveBlur(void* transaction, const void* surface, int32_t layerId,
+                        uint64_t generation, float screenRadius, float sourceWidth,
+                        float presentedWidth) {
+    int radius = 0;
+    if (screenRadius > 0.f && sourceWidth > 0.f && presentedWidth > 0.f &&
+        std::isfinite(screenRadius) && std::isfinite(sourceWidth) && std::isfinite(presentedWidth)) {
+        radius = static_cast<int>(std::lround(std::min(150.f, screenRadius * sourceWidth / presentedWidth)));
+    }
+    // Zero bounds prevent creation of a display effect. The live app gets
+    // the already validated self-blur ABI or nothing, never a backdrop layer.
+    applyBlur(transaction, surface, layerId, radius, generation, 0, 0, 0, true);
 }
 
 void clearAppBlur(uint64_t generation) {

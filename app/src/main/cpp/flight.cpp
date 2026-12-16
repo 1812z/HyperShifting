@@ -23,6 +23,7 @@
 #include "motion.h"
 #include "open_diagnostics.h"
 #include "open_motion.h"
+#include "opening_render_match.h"
 
 namespace island {
 namespace {
@@ -105,13 +106,16 @@ struct OpenFlight {
     int64_t requested{};
     int64_t started{};
     int64_t firstSample{}, lastSample{}, maxInterval{};
-    float lastNativeWidth{}, lastCustomWidth{};
-    float revealBudgetMs{};
+    float lastNativeWidth{}, lastNativeHeight{}, lastCustomWidth{}, lastCustomHeight{};
+    float revealBudgetMs{}, revealDelayMs{};
+    bool holdingReveal{}, revealCommitted{}, stockTimingEligible{};
     unsigned frames{}, genieFrames{}, liveFrames{};
     bool log{};
 };
 std::atomic<bool> openActive{false};
 OpenFlight openFlight;
+// Compact and expanded routes can have different OEM ownership windows.
+OpenLeashEvidence openLeashEvidence[2];
 
 struct OpenReply {
     int32_t magic, version, flags, screenWidth, screenHeight, timeScale;
@@ -204,15 +208,29 @@ bool readOpenConfig(const AParcel* parcel, OpenMotionConfig& config, bool& log) 
 void finishOpenLocked(const char* reason) {
     const uint64_t gen = openFlight.gate.generation;
     openActive.store(false, std::memory_order_release);
+    const int64_t end = gen ? monotonicNanos() : 0;
+    if (gen && openFlight.stockTimingEligible) {
+        const bool oemEnd = std::strcmp(reason, "oem_open_end") == 0 ||
+                            std::strcmp(reason, "oem_finish") == 0;
+        const auto& g = openFlight.gate;
+        const bool finishedPose = openFlight.lastNativeWidth >= .975f * g.screenWidth &&
+                                  openFlight.lastNativeHeight >= .975f * g.screenHeight &&
+                                  openFlight.lastCustomWidth >= .995f * g.screenWidth &&
+                                  openFlight.lastCustomHeight >= .995f * g.screenHeight;
+        openLeashEvidence[openFlight.config.hasGather].record(
+                {oemEnd, finishedPose, openFlight.frames,
+                 (openFlight.firstSample - openFlight.requested) / 1e6f,
+                 (openFlight.lastSample - openFlight.requested) / 1e6f,
+                 (end - openFlight.requested) / 1e6f, openFlight.maxInterval / 1e6f}, end);
+    }
     if (gen) {
         noteOpenDiag(OpenDiag::EndSummary, openFlight.genieFrames, openFlight.liveFrames);
         if (openDiagnosticEnabled()) {
-            noteOpenDiag(OpenDiag::EndTiming, (monotonicNanos() - openFlight.requested) / 1'000'000,
+            noteOpenDiag(OpenDiag::EndTiming, (end - openFlight.requested) / 1'000'000,
                          openFlight.frames);
         }
     }
     if (gen && openFlight.log) {
-        const int64_t end = monotonicNanos();
         const unsigned frames = openFlight.frames;
         const float first = frames ? (openFlight.firstSample - openFlight.requested) / 1e6f : -1.f;
         const float last = frames ? (openFlight.lastSample - openFlight.requested) / 1e6f : -1.f;
@@ -612,6 +630,11 @@ bool startIslandOpen(const OpenMotionConfig& config, bool log, const LauncherEle
         finish("opening", release);
         finishOpenLocked("new_open");
         openFlight.config = config;
+        openFlight.stockTimingEligible = config.cardTilt && isVerifiedOpening9262();
+        if (openFlight.stockTimingEligible) {
+            openFlight.config.provenLeashMs =
+                    openLeashEvidence[config.hasGather].safeMs(acceptedNs);
+        }
         openFlight.gate = {++sequence, element.layerId, element.appLayerId,
                            config.screenWidth, config.screenHeight, false, config.cardTilt, log};
         openFlight.requested = acceptedNs;
@@ -701,9 +724,30 @@ bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth
         noteOpenDiag(OpenDiag::FirstFrame, (now - openFlight.requested) / 1'000'000,
                      static_cast<int>(openFlight.revealBudgetMs));
     }
-    *output = openFlight.motion.sample((now - openFlight.started) / 1e6f,
-                                       openFlight.revealBudgetMs);
-    if (openFlight.log) {
+    const float elapsedMs = (now - openFlight.started) / 1e6f;
+    const float lead = openFlight.config.gatherMs();
+    float sampleAt = elapsedMs;
+    float remainingGather = lead - elapsedMs;
+    if (openFlight.config.cardTilt && openFlight.config.hasGather && remainingGather <= 0.f &&
+        !openFlight.revealCommitted) {
+        const auto prepared = openingGeniePreparation(generation);
+        const float limit = openingHoldLimitMs(openFlight.revealBudgetMs);
+        const float waited = -remainingGather;
+        if (prepared == OpeningGeniePreparation::Pending && waited < limit) {
+            // Keep the app hidden for a short in-flight capture, not for a
+            // known blank frame. Preserve the original fullscreen deadline.
+            openFlight.holdingReveal = true;
+            sampleAt = lead;
+            remainingGather = limit - waited;
+        } else {
+            if (openFlight.holdingReveal) openFlight.revealDelayMs = std::min(waited, limit);
+            openFlight.revealCommitted = true;
+        }
+    }
+    *output = openFlight.motion.sample(sampleAt - openFlight.revealDelayMs,
+                                       openFlight.revealBudgetMs - openFlight.revealDelayMs);
+    output->openingRevealInMs = remainingGather;
+    if (openFlight.log || openFlight.stockTimingEligible) {
         if (openFlight.lastSample) {
             openFlight.maxInterval = std::max(openFlight.maxInterval, now - openFlight.lastSample);
         } else {
@@ -711,7 +755,9 @@ bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth
         }
         openFlight.lastSample = now;
         openFlight.lastNativeWidth = original.width;
+        openFlight.lastNativeHeight = original.height;
         openFlight.lastCustomWidth = output->app.width;
+        openFlight.lastCustomHeight = output->app.height;
     }
     return true;
 }

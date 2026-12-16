@@ -6,6 +6,9 @@
 #include <cstdio>
 #include <string_view>
 
+#ifndef NDEBUG
+void island::noteOpenDiag(island::OpenDiag, int, int) {}
+#endif
 NativeSymbolResolver* NewNativeSymbolResolver(const char*, void*) { return nullptr; }
 void FreeNativeSymbolResolver(NativeSymbolResolver*) {}
 void* LookupNativeSymbol(NativeSymbolResolver*, const char*, bool, size_t*) { return nullptr; }
@@ -156,5 +159,17 @@ int main() {
     island::setAppBlur(&tx, &app, app.id, 100, 7, 10, 1220, 2656);
     awaitRelease();
     assert(drops == 7 && resets == 6);
-    std::puts("Display and app blur passed layer isolation, completion, cancellation and timeout");
+    tx = {};
+    setOpeningLiveBlur(&tx, &app, app.id, 8, 18.f, 1220.f, 610.f);
+    assert(tx.radius == 36 && tx.inherited == 1 && !tx.hidden);
+    setOpeningLiveBlur(&tx, &app, app.id, 8, 0.f, 1220.f, 1220.f);
+    awaitRelease();
+    assert(tx.radius == 0 && tx.inherited == 0 && !tx.hidden);
+    tx = {};
+    const auto selfRadius = api.setRadius;
+    api.setRadius = nullptr;
+    setOpeningLiveBlur(&tx, &app, app.id, 9, 30.f, 1220.f, 610.f);
+    assert(tx.radius == -1 && tx.inherited == -1 && !tx.hidden);
+    api.setRadius = selfRadius;
+    std::puts("Display, app, and opening self-only blur passed isolation, completion and timeout");
 }

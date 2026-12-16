@@ -19,15 +19,16 @@ namespace {
 constexpr size_t kSize = 80;
 constexpr char kTemp[] = "hypershifting-open-native-v1.tmp";
 constexpr char kFinal[] = "hypershifting-open-native-v1.log";
-constexpr std::array<const char*, 23> kLabels{
+constexpr std::array<const char*, 25> kLabels{
     "native_entry", "backend_unsupported", "launcher_image_missing", "launcher_image_rejected",
     "hook_guard_rejected", "hooks_installed", "continue_open", "open_start",
     "reply_rejected", "pending_layer", "layer_claimed", "layer_expired",
     "open_armed", "first_frame", "first_genie", "end_summary",
     "capture_queued", "capture_failed", "capture_texture_ready", "capture_blank",
-    "host_unavailable", "genie_live_fallback", "end_timing",
+    "host_unavailable", "genie_live_fallback", "end_timing", "stock_background_held",
+    "live_self_blur",
 };
-static_assert(kLabels.size() == static_cast<size_t>(OpenDiag::EndTiming) + 1);
+static_assert(kLabels.size() == static_cast<size_t>(OpenDiag::LiveSelfBlur) + 1);
 
 struct Event {
     int64_t ns;

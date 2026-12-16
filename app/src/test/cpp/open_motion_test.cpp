@@ -199,6 +199,9 @@ void checkSharedGatherDeadline() {
             const auto tail = motion.sample(float(end + i * 17 * ms - start) / float(ms), budget);
             assert(tail.app.width == lastFrame.app.width && !tail.genie.active);
         }
+        const float delay = std::clamp(budget - 112.f, 0.f, 36.f);
+        const auto afterHold = motion.sample(float(end - start) / float(ms) - delay, budget - delay);
+        assert(afterHold.app.width == lastFrame.app.width && !afterHold.genie.active);
         assert(motion.revealBudgetMs(motion.startNs(requested + 415 * ms, requested), requested) < 90.f);
     }
     std::puts("OpenMotion passed synchronized clear gather, configured texture-only blur and cold starts");
@@ -246,6 +249,68 @@ void checkOpeningTempoRange() {
     }
     std::puts("OpenMotion passed monotonic slider tempo, phase budgets and terminal live handoff");
 }
+void checkVerifiedLeaseBudget() {
+    constexpr int64_t second = 1'000'000'000;
+    OpenLeashEvidence evidence;
+    const OpenLeashSample first{true, true, 80, 2.f, 657.f, 663.f, 12.f};
+    const OpenLeashSample secondOpen{true, true, 81, 3.f, 669.f, 674.f, 17.f};
+    const OpenLeashSample shortest{true, true, 79, 4.f, 651.f, 660.f, 18.f};
+    assert(evidence.safeMs(1 * second) == 0.f);
+    evidence.record(first, 1 * second);
+    evidence.record(secondOpen, 2 * second);
+    assert(evidence.safeMs(2 * second) == 0.f);
+    auto interrupted = shortest;
+    interrupted.oemEnd = false;
+    evidence.record(interrupted, 3 * second);
+    assert(evidence.safeMs(3 * second) == 0.f);
+    auto earlyLast = shortest;
+    earlyLast.endMs += 60.f;
+    evidence.record(earlyLast, 4 * second);
+    assert(evidence.safeMs(4 * second) == 0.f);
+    evidence.record(shortest, 5 * second);
+    assert(evidence.safeMs(5 * second) == 611.f); // 651ms last frame minus 40ms.
+    assert(evidence.safeMs(5 * second) + 40.f <= shortest.endMs);
+    assert(evidence.safeMs(610 * second) == 0.f);
+
+    OpenMotionConfig config{kWidth, kHeight, 1.f, 1.f, 116.f};
+    config.cardTilt = true;
+    config.hasGather = true;
+    config.gatherStartNs = 24'000'000;
+    config.provenLeashMs = evidence.safeMs(5 * second);
+    const OpenAnchor anchor{430.f, kWidth * .5f, .02f * kHeight};
+    OpenMotion motion;
+    motion.begin(config, anchor);
+    assert(motion.durationMs() == 357.f);
+    config.timeScale = 2.f;
+    motion.begin(config, anchor);
+    assert(motion.durationMs() == 611.f);
+    const auto end = motion.sample(611.f);
+    assert(end.app.width == kWidth && end.app.height == kHeight && !end.genie.active);
+    config.cardTilt = false;
+    motion.begin(config, anchor);
+    assert(motion.durationMs() == 960.f);  // unchanged rectangular path
+    config.cardTilt = true;
+    config.provenLeashMs = 0.f;
+    motion.begin(config, anchor);
+    assert(motion.durationMs() == 420.f);
+
+    auto shortLease = shortest;
+    shortLease.lastMs = 470.f;
+    shortLease.endMs = 477.f;
+    evidence.record(shortLease, 6 * second);
+    assert(evidence.safeMs(6 * second) == 0.f);  // Revoke, don't train on it.
+    evidence.record(first, 7 * second);
+    assert(evidence.safeMs(7 * second) == 0.f);
+    evidence.record(secondOpen, 8 * second);
+    evidence.record(shortest, 9 * second);
+    assert(evidence.safeMs(9 * second) == 611.f);
+    auto interruptedPose = first;
+    interruptedPose.oemEnd = false;
+    interruptedPose.terminalPose = false;
+    evidence.record(interruptedPose, 10 * second);
+    assert(evidence.safeMs(10 * second) == 611.f);
+    std::puts("OpenMotion passed per-process OEM leash proof, margin, expiry, revoke and scale");
+}
 }  // namespace
 
 int main() {
@@ -253,5 +318,6 @@ int main() {
     checkFunnel();
     checkSharedGatherDeadline();
     checkOpeningTempoRange();
+    checkVerifiedLeaseBudget();
     return 0;
 }

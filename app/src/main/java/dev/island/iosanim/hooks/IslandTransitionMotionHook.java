@@ -63,6 +63,22 @@ final class IslandTransitionMotionHook {
     private volatile boolean miniWindowAvailable;
     private final IslandMetaballRenderer renderer;
     private final NotificationOpenGather notificationGather = new NotificationOpenGather();
+    private static final long OUTGOING_SELF_BLUR_LIMIT_MS = 400L;
+    private volatile OutgoingSelfBlur outgoingSelfBlur;
+
+    private static final class OutgoingSelfBlur {
+        final WeakReference<View> window, owner, child;
+        final long deadlineMs;
+        final float baseline;
+        boolean reported; // main-thread-only playback
+        OutgoingSelfBlur(View window, View owner, View child, float baseline) {
+            this.window = new WeakReference<>(window);
+            this.owner = new WeakReference<>(owner);
+            this.child = new WeakReference<>(child);
+            this.deadlineMs = SystemClock.uptimeMillis() + OUTGOING_SELF_BLUR_LIMIT_MS;
+            this.baseline = baseline;
+        }
+    }
     private final Object stateLock = new Object();
     private final List<XposedInterface.HookHandle> handles = new ArrayList<>();
     private final WeakHashMap<View, WindowState> windowStates = new WeakHashMap<>();
@@ -146,6 +162,17 @@ final class IslandTransitionMotionHook {
                 }
                 throw error;
             }
+            if (resolved.splitApi.updateContentBlur != null && resolved.splitApi.updaterView != null
+                    && resolved.splitApi.expandedBlur != null && resolved.mGetExpandedView != null) {
+                try {
+                    installed.add(host.api().hook(resolved.splitApi.updateContentBlur)
+                            .setId("island_old_expanded_self_blur")
+                            .intercept(chain -> onOutgoingSelfBlur(chain, resolved)));
+                    note(OUTGOING_SELF_BLUR_BOUND);
+                } catch (Throwable error) {
+                    host.log(Log.WARN, "Old expanded card blur hook unavailable", error);
+                }
+            }
             try {
                 Class<?> controller = Class.forName(WINDOW_VIEW_CLASS + "Controller", false, pluginLoader);
                 Method getView = PluginSymbols.accessibleMethod(controller.getSuperclass(), "getView");
@@ -197,6 +224,7 @@ final class IslandTransitionMotionHook {
 
     synchronized void detach() {
         notificationGather.cancel();
+        outgoingSelfBlur = null;
         synchronized (stateLock) {
             pendingSingle = null;
             pendingSplitImpact = null;
@@ -350,10 +378,12 @@ final class IslandTransitionMotionHook {
                 || "open_app_timeout".equals(eventName) || "open_app_no_anim".equals(eventName)
                 || "close_to_expanded".equals(eventName)) {
             notificationGather.cancel();
+            outgoingSelfBlur = null;
         }
         if ("request_open_position".equals(eventName)) {
             note(PLUGIN_POSITION_REQUEST);
             notificationGather.cancel();
+            outgoingSelfBlur = null;
             Object result = chain.proceed();
             if (freeform) note(POSITION_FREEFORM);
             else if (interrupted) note(POSITION_INTERRUPTED);
@@ -386,6 +416,7 @@ final class IslandTransitionMotionHook {
                                 notificationGather.useNativeCollapse(view);
                                 lastExpandedHiddenView = new WeakReference<>(view);
                                 lastExpandedHiddenAtMs = SystemClock.uptimeMillis();
+                                armOutgoingSelfBlur(sym, windowView, view, delegate);
                                 sym.mExpandedToHiddenAnimation.invoke(delegate, view, false);
                                 note(NATIVE_COLLAPSE);
                                 host.log(Log.INFO, "Island expand: native animated collapse before open", null);
@@ -401,6 +432,7 @@ final class IslandTransitionMotionHook {
                     }
                 } catch (Throwable error) {
                     note(NATIVE_COLLAPSE_FAILED);
+                    outgoingSelfBlur = null;
                     notificationGather.cancel();
                     lastExpandedHiddenView = new WeakReference<>(null);
                     lastExpandedHiddenAtMs = 0L;
@@ -470,6 +502,54 @@ final class IslandTransitionMotionHook {
             host.log(Log.WARN, "Island flight event failed", error);
         }
         return result;
+    }
+
+    private void armOutgoingSelfBlur(PluginSymbols sym, View window, View owner, Object delegate) {
+        if (!isOpenTiltEnabled() || sym.mGetExpandedView == null || sym.splitApi.expandedBlur == null
+                || sym.splitApi.updateContentBlur == null || sym.splitApi.updaterView == null) return;
+        try {
+            if (!window.isAttachedToWindow() || !owner.isAttachedToWindow()
+                    || sym.mGetCurrentExpandedState.invoke(window) != owner
+                    || !(sym.mGetExpandedView.invoke(owner) instanceof View child)
+                    || !child.isShown() || !child.isAttachedToWindow()) return;
+            Object properties = sym.splitApi.snapshot.invoke(delegate);
+            float baseline = sym.splitApi.expandedBlur.getFloat(properties);
+            if (!Float.isFinite(baseline) || baseline < 0f) return;
+            outgoingSelfBlur = new OutgoingSelfBlur(window, owner, child, baseline);
+            note(OUTGOING_SELF_BLUR_ARMED);
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            // Never interfere with the stock collapse if the exact content cannot be identified.
+        }
+    }
+
+    private Object onOutgoingSelfBlur(XposedInterface.Chain chain, PluginSymbols sym) throws Throwable {
+        OutgoingSelfBlur hold = outgoingSelfBlur;
+        if (hold == null || !Looper.getMainLooper().isCurrentThread()) return chain.proceed();
+        View owner = hold.owner.get();
+        View child = hold.child.get();
+        View window = hold.window.get();
+        if (SystemClock.uptimeMillis() >= hold.deadlineMs || owner == null || child == null || window == null
+                || !window.isAttachedToWindow() || !owner.isAttachedToWindow() || !child.isShown()) {
+            outgoingSelfBlur = null;
+            return chain.proceed();
+        }
+        if (chain.getArg(0) != child || !(chain.getArg(1) instanceof Float radius)
+                || !Float.isFinite(radius) || radius <= hold.baseline) return chain.proceed();
+        boolean matchesOwner;
+        try {
+            matchesOwner = sym.splitApi.updaterView.get(chain.getThisObject()) == owner
+                    && sym.mGetExpandedView.invoke(owner) == child;
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            outgoingSelfBlur = null;
+            matchesOwner = false;
+        }
+        if (!matchesOwner) return chain.proceed();
+        if (!hold.reported) {
+            hold.reported = true;
+            note(OUTGOING_SELF_BLUR_HELD);
+        }
+        // This is the vendor View self blur, never window/wallpaper or incoming texture blur.
+        return chain.proceed(new Object[]{child, hold.baseline});
     }
 
     private boolean prepareNotificationGather(PluginSymbols sym, View window, View owner, String pkg) {
@@ -559,6 +639,7 @@ final class IslandTransitionMotionHook {
                 pendingSplitImpact = null;
                 if (action == MotionEvent.ACTION_DOWN) {
                     notificationGather.cancel();
+                    outgoingSelfBlur = null;
                     if (splitLeadIn != null && splitLeadIn.window == chain.getThisObject()) {
                         splitLeadIn.finish();
                     }
@@ -1748,14 +1829,14 @@ final class IslandTransitionMotionHook {
     /** Use a fresh plugin snapshot for presentation only. Folme owns the actual end state. */
     private static final class SplitApi {
         final Method bigRect, snapshot, restore, update;
-        final Method updateBigIsland, updateSmallIsland, updateContainer;
+        final Method updateBigIsland, updateSmallIsland, updateContainer, updateContentBlur;
         final Field updaterView;
         private final IdentityWeakMap<Object> contentFrames = new IdentityWeakMap<>();
         private final IdentityWeakMap<WeakReference<Background>> backgrounds = new IdentityWeakMap<>();
         final Field updater;
         final Field x, y, alpha, left, right, top, bottom, bigAlpha, bigBlur, bigScale;
         final Field bigAreaLeft, bigAreaRight;
-        final Field smallAlpha, smallBlur, smallScale;
+        final Field smallAlpha, smallBlur, smallScale, expandedBlur;
 
         SplitApi(Class<?> base, Class<?> delegate, Class<?> updaterClass, Class<?> props)
                 throws Exception {
@@ -1765,6 +1846,7 @@ final class IslandTransitionMotionHook {
             updater = PluginSymbols.accessibleField(delegate, "propertyUpdater");
             update = PluginSymbols.accessibleMethod(updaterClass, "update", props);
             updateContainer = PluginSymbols.optionalMethod(updaterClass, "updateContainer", props);
+            updateContentBlur = PluginSymbols.optionalMethod(updaterClass, "updateContentBlur", View.class, float.class);
             updateBigIsland = PluginSymbols.optionalMethod(updaterClass, "updateBigIsland", props);
             updateSmallIsland = PluginSymbols.optionalMethod(updaterClass, "updateSmallIsland", props);
             updaterView = PluginSymbols.optionalField(updaterClass, "view");
@@ -1783,6 +1865,7 @@ final class IslandTransitionMotionHook {
             smallAlpha = PluginSymbols.accessibleField(props, "smallIslandAlpha");
             smallBlur = PluginSymbols.accessibleField(props, "smallIslandBlur");
             smallScale = PluginSymbols.accessibleField(props, "smallIslandScale");
+            expandedBlur = PluginSymbols.optionalField(props, "expandedBlur");
         }
 
         Object onContentUpdate(XposedInterface.Chain chain) throws Throwable {
@@ -1897,7 +1980,7 @@ final class IslandTransitionMotionHook {
         final Method mGetDispatchingTransition, mAnimStateGetFloat, mAnimStateContains;
         final Object pContainerX, pContainerTransY, pClipStart, pClipEnd, pClipTop, pClipBottom;
         final Method mGetState, mGetContainer, mGetBackgroundView, mGetAnimatorDelegate;
-        final Method mGetPkgName, mGetBigIslandView, mGetFakeView;
+        final Method mGetPkgName, mGetBigIslandView, mGetFakeView, mGetExpandedView;
         final Method mGetSpace, mGetCurrentExpandedState;
         final Method mGetCurrentBigIslandState, mGetCurrentSmallIslandState, mGetSmallIslandRect;
         final Method mRequestHasIsland, mCalculateCollapse;
@@ -1938,6 +2021,7 @@ final class IslandTransitionMotionHook {
             mGetAnimatorDelegate = accessibleMethod(baseContentCls, "getAnimatorDelegate");
             mGetPkgName = optionalMethod(baseContentCls, "getPkgName");
             mGetBigIslandView = optionalMethod(baseContentCls, "getBigIslandView");
+            mGetExpandedView = optionalMethod(baseContentCls, "getExpandedView");
             mGetFakeView = optionalMethod(baseContentCls, "getFakeView");
             mGetCurrentBigIslandState = accessibleMethod(windowViewCls, "getCurrentBigIslandState");
             mGetCurrentSmallIslandState = accessibleMethod(windowViewCls, "getCurrentSmallIslandState");

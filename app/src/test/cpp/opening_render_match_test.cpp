@@ -5,6 +5,23 @@
 
 int main() {
     using namespace island;
+    OpeningProjectionAdmission a;
+    assert(a.allowsWarp(5));
+    a.chooseLive(5);  // First visible frame used live fallback.
+    a.submitted(5);  // Late screenshot must not replace it.
+    assert(!a.allowsWarp(5) && !a.hold(5, true));
+    assert(!a.allowsWarp(4));
+    a.submitted(6);
+    assert(a.allowsWarp(6));
+    assert(a.hold(6, true) && a.hold(6, true) && !a.hold(6, true));
+    a.submitted(6);  // Fresh frame resets the consecutive-miss budget.
+    assert(a.hold(6, true) && !a.hold(6, false));
+    a.chooseLive(6);
+    a.chooseLive(5);
+    assert(!a.allowsWarp(6) && a.allowsWarp(7));
+    assert(openingHoldLimitMs(85.f) == 0.f);
+    assert(openingHoldLimitMs(125.f) == 13.f);
+    assert(openingHoldLimitMs(230.f) == 36.f);
     const float peak = 24.f;
     const float desired = 8.f;
     assert(openingProjectionBlur(desired, peak, false, 350.f) == peak); // late first capture
@@ -20,6 +37,8 @@ int main() {
                             0.f, 1.f, true, 0.f};
     auto previous = current;
     assert(matchesOpeningPose(previous, current, 1200.f, 2600.f, 17.f, false));
+    assert(matchesOpeningPose(previous, current, 1200.f, 2600.f, 32.f, false));
+    assert(!matchesOpeningPose(previous, current, 1200.f, 2600.f, 32.f, true));
     assert(!matchesOpeningPose(previous, current, 1200.f, 2600.f, 35.f, false));
     previous.botWidth -= 40.f;
     assert(matchesOpeningPose(previous, current, 1200.f, 2600.f, 17.f, false));
@@ -30,5 +49,5 @@ int main() {
     previous = current;
     previous.opening = false;
     assert(!matchesOpeningPose(previous, current, 1200.f, 2600.f, 8.f, false));
-    std::puts("Opening projection respects initial blur even on late first display and fades smoothly; stale/blurred handoffs rejected");
+    std::puts("Opening admission sticks to live, bounds holds, and rejects stale/blurred handoffs");
 }

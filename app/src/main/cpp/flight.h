@@ -54,6 +54,8 @@ struct FlightFrame {
     int displayBlurRadius{};
     float seedSide{};
     float seedOverlapMs{};
+    // Positive only while opening waits for the old notification to gather.
+    float openingRevealInMs{};
     // The initial app sample marks the handoff transaction for both surfaces.
     bool preserveAppTransform{};
     // Signals SystemUI to emerge the punch-hole capsule while the app card is still flying.

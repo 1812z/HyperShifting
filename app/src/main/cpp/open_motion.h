@@ -15,6 +15,7 @@ struct OpenMotionConfig {
     bool cardTilt{};
     bool hasGather{};
     int64_t gatherStartNs{};  // SystemUI System.nanoTime(), v3 only.
+    float provenLeashMs{};   // Native per-process evidence, never read from a Parcel.
 
     float scale() const { return timeScale > 0.f ? timeScale : 1.f; }
 
@@ -30,6 +31,25 @@ struct OpenMotionConfig {
                                      : 130.f + (s - 1.f) * 20.f;
         return gather + (gatherStartNs ? 16.f : 0.f);
     }
+};
+
+struct OpenLeashSample {
+    bool oemEnd{}, terminalPose{};
+    unsigned frames{};
+    float firstMs{}, lastMs{}, endMs{}, longestGapMs{};
+};
+
+// A longer opening must fit inside real observed Home frame callbacks. Keep
+// the shortest qualifying span per route, not the average or best case.
+class OpenLeashEvidence {
+public:
+    void record(const OpenLeashSample& sample, int64_t now);
+    float safeMs(int64_t now) const;
+
+private:
+    int64_t lastRecorded_{};
+    float shortestSpanMs_{};
+    unsigned samples_{};
 };
 
 // Where the island sits when the app starts to open. The card emerges from

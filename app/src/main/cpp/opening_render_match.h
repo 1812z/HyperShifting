@@ -19,14 +19,49 @@ inline float openingProjectionBlur(float desiredPx, float peakPx, bool hasPresen
     return desiredPx + (peakPx - desiredPx) * carry;
 }
 
-// At most one preceding rendered pose. Never use a lagging warped image
+inline float openingHoldLimitMs(float revealBudgetMs) {
+    // Avoid compressing a short incoming sequence into a few wide jumps.
+    return std::clamp(revealBudgetMs - 112.f, 0.f, 36.f);
+}
+
+// A generation can enter Warp once, then leave it for Live. After the live
+// app is shown, an arriving capture must never take ownership for that open.
+struct OpeningProjectionAdmission {
+    uint64_t generation{};
+    bool live{};
+    unsigned missed{};
+
+    bool allowsWarp(uint64_t gen) const {
+        return gen > generation || (gen == generation && !live);
+    }
+
+    void submitted(uint64_t gen) {
+        if (!allowsWarp(gen)) return;
+        generation = gen;
+        live = false;
+        missed = 0;
+    }
+
+    void chooseLive(uint64_t gen) {
+        if (gen < generation) return;
+        generation = gen;
+        live = true;
+        missed = 0;
+    }
+
+    bool hold(uint64_t gen, bool compatible) {
+        return gen == generation && !live && compatible && missed++ < 2;
+    }
+};
+
+// Allow a nearby preceding projection after a short worker miss. Never use a lagging warped image
 // during live handoff, when the real window is visible immediately underneath.
 inline bool matchesOpeningPose(const GenieWarp& from, const GenieWarp& to,
                                float screenWidth, float screenHeight, float ageMs,
                                bool handingOff) {
     if (!(from.opening && to.opening && from.active && to.active &&
-          ageMs >= 0.f && ageMs <= 26.f)) return false;
-    const float tol = handingOff ? .012f : .10f;
+          ageMs >= 0.f && ageMs <= (handingOff ? 24.f : 34.f))) return false;
+    const float tol = handingOff ? .012f : .14f;
     return std::abs(from.topY - to.topY) < tol * screenHeight &&
            std::abs(from.botY - to.botY) < tol * screenHeight &&
            std::abs(from.topWidth - to.topWidth) < tol * screenWidth &&

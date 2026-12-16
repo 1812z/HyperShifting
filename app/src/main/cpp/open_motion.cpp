@@ -12,9 +12,14 @@ constexpr float kOpenDurationMs = 480.f;
 // Home owns the opening WM leash and its frame cadence. Our tree doesn't
 // expose a verified duration setter, so do not promise the nominal duration
 // of the returning path. Target fullscreen before Home can take over.
-float openingTargetMs(float scale) {
+constexpr float kOpeningBaseMaxMs = 420.f;
+constexpr float kOpeningProvenMaxMs = 624.f;
+constexpr int64_t kLeaseEvidenceAgeNs = 10LL * 60 * 1'000'000'000;
+
+float openingTargetMs(float scale, float provenLeashMs) {
     const float s = std::clamp(scale, .5f, 2.f);
-    return s <= 1.f ? 240.f + (s - .5f) * 234.f : 357.f + (s - 1.f) * 63.f;
+    const float max = std::clamp(provenLeashMs, kOpeningBaseMaxMs, kOpeningProvenMaxMs);
+    return s <= 1.f ? 240.f + (s - .5f) * 234.f : 357.f + (s - 1.f) * (max - 357.f);
 }
 constexpr float kOpenDecayK = 0.6f;
 
@@ -91,13 +96,39 @@ FlightFrame sampleOpeningFunnel(const OpenMotionConfig& c, const OpenAnchor& anc
 
 }  // namespace
 
+void OpenLeashEvidence::record(const OpenLeashSample& s, int64_t now) {
+    if (!s.oemEnd || now <= 0) return; // No timeout, cancellation, or app switch evidence.
+    // Revoke an extension after a real early OEM end; never train on it.
+    if (!s.terminalPose || s.lastMs < 520.f) {
+        *this = {};
+        return;
+    }
+    if (!(s.frames >= 24 && s.firstMs >= 0.f && s.firstMs <= 80.f &&
+          s.lastMs <= s.endMs && s.endMs - s.lastMs <= 50.f &&
+          s.endMs <= 900.f && s.longestGapMs <= 55.f)) return;
+    if (!lastRecorded_ || now < lastRecorded_ || now - lastRecorded_ > kLeaseEvidenceAgeNs) {
+        *this = {};
+    }
+    shortestSpanMs_ = samples_ ? std::min(shortestSpanMs_, s.lastMs) : s.lastMs;
+    samples_ = std::min(samples_ + 1, 3u);
+    lastRecorded_ = now;
+}
+
+float OpenLeashEvidence::safeMs(int64_t now) const {
+    if (samples_ < 3 || now < lastRecorded_ || now - lastRecorded_ > kLeaseEvidenceAgeNs) return 0.f;
+    // Last usable app callback is no later than the OEM end, so keep 40ms
+    // from the shortest *callback* span, not merely the latest notification.
+    return std::clamp(shortestSpanMs_ - 40.f, kOpeningBaseMaxMs, kOpeningProvenMaxMs);
+}
+
 void OpenMotion::begin(const OpenMotionConfig& config, const OpenAnchor& anchor) {
     config_ = config;
     anchor_ = anchor;
 }
 
 float OpenMotion::durationMs() const {
-    return config_.cardTilt ? openingTargetMs(config_.scale()) : kOpenDurationMs * config_.scale();
+    return config_.cardTilt ? openingTargetMs(config_.scale(), config_.provenLeashMs)
+                            : kOpenDurationMs * config_.scale();
 }
 
 int64_t OpenMotion::startNs(int64_t firstFrameNs, int64_t requestedNs) const {

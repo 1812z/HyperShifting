@@ -15,6 +15,7 @@
 #include "frame_resolver.h"
 #include "layer_transform.h"
 #include "lsposed_hook_backend.h"
+#include "stock_open_blur.h"
 
 namespace island {
 namespace {
@@ -37,6 +38,8 @@ struct Graphics {
 
 Graphics graphics{};
 void* originalApply{};
+bool verifiedStockOpeningBlur{};
+thread_local uint64_t lastStockHoldLogged{};
 
 struct ElementOrder {
     void (*setRelativeLayer)(void*, const void*, const void*, int32_t);
@@ -304,7 +307,7 @@ bool writeLayer(void* transaction, uint8_t* data, const Layer& layer, const Wind
     return true;
 }
 
-bool applyIslandOpenParams(void* transaction, uint8_t* data) {
+bool applyIslandOpenParams(void* transaction, uint8_t* data, ScopedStockOpeningBlur& stockBlur) {
     FlightGate gate;
     if (!activeIslandOpen(&gate) || gate.appLayerId < 0) return false;
     Layer layer{};
@@ -326,10 +329,18 @@ bool applyIslandOpenParams(void* transaction, uint8_t* data) {
         current.generation != gate.generation) return false;
     if (!writeLayer(transaction, data, layer, output.app, false)) return false;
     if (gate.cardTilt && output.genie.active && output.app.alpha == 0.f) {
+        // Stock Home can apply backdrop blur even with app alpha zero.
+        // Hold only this exact opening app leash's backdrop until reveal.
+        const int held = stockBlur.holdClear(data, verifiedStockOpeningBlur);
+        if (held && lastStockHoldLogged != gate.generation) {
+            lastStockHoldLogged = gate.generation;
+            noteOpenDiag(OpenDiag::StockBackgroundHeld, held);
+        }
         // The worker may prepare the app texture but must not touch any
         // visible layer while SystemUI gathers its notification.
-        startGenieCapture(gate.generation, layer.surface, layer.sourceWidth, layer.sourceHeight,
-                          gate.screenWidth, gate.screenHeight, /*opening=*/true);
+        prepareOpeningGenie(gate.generation, layer.surface, output.app, output.genie,
+                            layer.sourceWidth, layer.sourceHeight, gate.screenWidth,
+                            gate.screenHeight, output.openingRevealInMs);
         return true;
     }
     if (gate.cardTilt && output.genie.active) {
@@ -342,14 +353,24 @@ bool applyIslandOpenParams(void* transaction, uint8_t* data) {
             return true;
         }
         if (current.log || openDiagnosticEnabled()) noteOpenGenieFrame(gate.generation, rendered);
+        if (!rendered) {
+            chooseLiveOpeningGenie(transaction, gate.generation);
+            if (output.app.alpha > 0.f) {
+                setOpeningLiveBlur(transaction, layer.surface, layer.id, gate.generation,
+                                   output.genie.blurPx, layer.sourceWidth, output.app.width);
+            }
+        }
         // Once both edges match, expose the live app under the fading capture.
         if (rendered && output.genie.alpha >= output.app.alpha) write(data, kAlpha, 0.f);
     } else if (gate.cardTilt) {
         clearGenieOverlay(transaction, gate.generation);
+        if (output.app.alpha > 0.f) {
+            setOpeningLiveBlur(transaction, layer.surface, layer.id, gate.generation, 0.f,
+                               layer.sourceWidth, output.app.width);
+        }
     }
     if (!gate.cardTilt) {
-        // Preserve legacy tilt-off behavior. Tilt-on only blurs the captured
-        // incoming texture, with a sharp live fallback when capture fails.
+        // Preserve the original rectangular-opening route.
         setAppBlur(transaction, layer.surface, layer.id, output.blurRadius, gate.generation,
                    output.displayBlurRadius, layer.sourceWidth, layer.sourceHeight);
     }
@@ -361,6 +382,7 @@ void applyParams(void* transaction, uint8_t* data) {
             __atomic_load_n(&originalApply, __ATOMIC_ACQUIRE));
     if (applying) return original(transaction, data);
     applying = true;
+    ScopedStockOpeningBlur stockBlur;
     FlightGate gate;
     if (transaction && data && activeFlight(&gate) && gate.appLayerId >= 0) {
         Layer layer{};
@@ -415,7 +437,7 @@ void applyParams(void* transaction, uint8_t* data) {
             }
         }
     } else if (transaction && data) {
-        applyIslandOpenParams(transaction, data);
+        applyIslandOpenParams(transaction, data, stockBlur);
     }
     original(transaction, data);
     applying = false;
@@ -455,10 +477,19 @@ uintptr_t resolve(uint8_t* base, NativeSymbolResolver* resolver) {
                            slot("SurfaceControlTransaction_set_window_crop"),
                            slot("SurfaceControlTransaction_set_alpha"),
                            slot("SurfaceControlTransaction_set_mi_corner_radii")};
-    return resolveFrameEntry(base + code->p_vaddr, code->p_filesz, code->p_vaddr, slots);
+    const uintptr_t entry = resolveFrameEntry(base + code->p_vaddr, code->p_filesz, code->p_vaddr, slots);
+    if (entry >= code->p_vaddr && entry - code->p_vaddr < code->p_filesz) {
+        verifiedStockOpeningBlur = hasVerifiedStockOpeningBlur(
+                base + entry, code->p_filesz - (entry - code->p_vaddr));
+    }
+    return entry;
 }
 
 }  // namespace
+
+bool isVerifiedOpening9262() {
+    return verifiedStockOpeningBlur;
+}
 
 bool installFrameHook(uint8_t* base) {
     if (!base) return false;
