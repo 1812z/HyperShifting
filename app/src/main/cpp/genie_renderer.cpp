@@ -4,6 +4,7 @@
 #include "genie_capture_quality.h"
 #include "opening_render_match.h"
 #include "overlay_buffer_fence.h"
+#include "overlay_buffer_pool.h"
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -49,7 +50,7 @@ constexpr uint32_t kOverlayFlags = 0x40004u;             // eFXSurfaceBufferStat
 constexpr int32_t kRgba8888Format = 1;
 constexpr float kCaptureScale = 0.75f;
 constexpr int kLegacySlotCount = 3;
-constexpr int kSlotCount = 4;
+constexpr int kSlotCount = kMaxOpeningOverlaySlots;
 constexpr auto kRenderTimeout = std::chrono::milliseconds(4);
 constexpr auto kIdleReleaseDelay = std::chrono::milliseconds(2000);
 constexpr auto kTransitionHostMaxAge = std::chrono::milliseconds(4000);
@@ -1717,41 +1718,25 @@ private:
         captureReadyGen_.store(0, std::memory_order_release);
     }
 
-    void releaseOutputSlots() {
-        releaseProbeTargets();
-        for (auto& slot : slots_) {
-            if (slot.fbo) {
-                gles_.deleteFramebuffers(1, &slot.fbo);
-                slot.fbo = 0;
-            }
-            if (slot.tex) {
-                gles_.deleteTextures(1, &slot.tex);
-                slot.tex = 0;
-            }
-            if (slot.image != EGL_NO_IMAGE_KHR) {
-                gles_.destroyImageKhr(dpy_, slot.image);
-                slot.image = EGL_NO_IMAGE_KHR;
-            }
-            slot.access.reset();
-            if (slot.ahb) {
-                display_.ahbRelease(slot.ahb);
-                slot.ahb = nullptr;
-            }
-            slot.dirty = {};
-            slot.needsFullClear = true;
-        }
-        fboWidth_.store(0, std::memory_order_release);
-        fboHeight_.store(0, std::memory_order_release);
-        nextSlot_ = 0;
+    void releaseSlot(SlotBuffer& slot) {
+        if (slot.fbo) gles_.deleteFramebuffers(1, &slot.fbo);
+        if (slot.tex) gles_.deleteTextures(1, &slot.tex);
+        if (slot.image != EGL_NO_IMAGE_KHR) gles_.destroyImageKhr(dpy_, slot.image);
+        slot.access.reset();
+        if (slot.ahb) display_.ahbRelease(slot.ahb);
+        slot = {};
     }
 
-    bool ensureOutputSlots(int32_t width, int32_t height) {
-        if (width <= 0 || height <= 0) return false;
-        if (fboWidth_.load(std::memory_order_relaxed) == width &&
-            fboHeight_.load(std::memory_order_relaxed) == height && slots_[0].fbo) {
-            return true;
-        }
-        releaseOutputSlots();
+    void releaseOutputSlots() {
+        releaseProbeTargets();
+        for (auto& slot : slots_) releaseSlot(slot);
+        fboWidth_.store(0, std::memory_order_release);
+        fboHeight_.store(0, std::memory_order_release);
+        allocatedSlots_ = nextSlot_ = 0;
+        disableExtraSlots_ = false;
+    }
+
+    bool allocateOutputSlot(SlotBuffer& slot, int32_t width, int32_t height) {
         AHardwareBuffer_Desc desc{};
         desc.width = static_cast<uint32_t>(width);
         desc.height = static_cast<uint32_t>(height);
@@ -1760,54 +1745,58 @@ private:
         desc.usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
                      AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT |
                      AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
-
+        if (display_.ahbAlloc(&desc, &slot.ahb) != 0 || !slot.ahb) {
+            releaseSlot(slot);
+            return false;
+        }
+        if (display_.txSetBufferWithRelease) {
+            slot.access = std::make_shared<BufferAccess>(
+                    slot.ahb, display_.ahbAcquire, display_.ahbRelease);
+        }
         const EGLint imgAttribs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
-        const int slotCount = display_.txSetBufferWithRelease ? kSlotCount : kLegacySlotCount;
-        for (int i = 0; i < slotCount; ++i) {
-            auto& slot = slots_[i];
-            if (display_.ahbAlloc(&desc, &slot.ahb) != 0 || !slot.ahb) {
-                __android_log_print(ANDROID_LOG_WARN, kLogTag, "Genie ahbAlloc failed %dx%d",
+        const EGLClientBuffer clientBuf = gles_.getNativeClientBuffer(slot.ahb);
+        slot.image = clientBuf ? gles_.createImageKhr(dpy_, EGL_NO_CONTEXT,
+                                                       EGL_NATIVE_BUFFER_ANDROID,
+                                                       clientBuf, imgAttribs)
+                               : EGL_NO_IMAGE_KHR;
+        if (slot.image == EGL_NO_IMAGE_KHR) {
+            releaseSlot(slot);
+            return false;
+        }
+        gles_.genTextures(1, &slot.tex);
+        gles_.bindTexture(GL_TEXTURE_2D, slot.tex);
+        gles_.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        gles_.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        gles_.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        gles_.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        gles_.imageTargetTexture2D(GL_TEXTURE_2D, slot.image);
+        gles_.genFramebuffers(1, &slot.fbo);
+        gles_.bindFramebuffer(GL_FRAMEBUFFER, slot.fbo);
+        gles_.framebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, slot.tex, 0);
+        const bool complete = slot.tex && slot.fbo &&
+                gles_.checkFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        gles_.bindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (!complete) releaseSlot(slot);
+        return complete;
+    }
+
+    bool ensureOutputSlots(int32_t width, int32_t height) {
+        if (width <= 0 || height <= 0) return false;
+        if (fboWidth_.load(std::memory_order_relaxed) == width &&
+            fboHeight_.load(std::memory_order_relaxed) == height && allocatedSlots_ != 0) {
+            return true;
+        }
+        releaseOutputSlots();
+        const int base = display_.txSetBufferWithRelease ? kFencedOverlaySlots : kLegacySlotCount;
+        for (int i = 0; i < base; ++i) {
+            if (!allocateOutputSlot(slots_[i], width, height)) {
+                __android_log_print(ANDROID_LOG_WARN, kLogTag, "Genie output pool allocation failed %dx%d",
                                     width, height);
                 releaseOutputSlots();
                 return false;
             }
-            if (display_.txSetBufferWithRelease) {
-                slot.access = std::make_shared<BufferAccess>(
-                        slot.ahb, display_.ahbAcquire, display_.ahbRelease);
-            }
-            EGLClientBuffer clientBuf = gles_.getNativeClientBuffer(slot.ahb);
-            slot.image = clientBuf ? gles_.createImageKhr(dpy_, EGL_NO_CONTEXT,
-                                                          EGL_NATIVE_BUFFER_ANDROID,
-                                                          clientBuf, imgAttribs)
-                                   : EGL_NO_IMAGE_KHR;
-            if (slot.image == EGL_NO_IMAGE_KHR) {
-                __android_log_print(ANDROID_LOG_WARN, kLogTag,
-                                    "Genie out EGLImage failed err=0x%x client=%d",
-                                    gles_.getError(), clientBuf != nullptr);
-                releaseOutputSlots();
-                return false;
-            }
-            gles_.genTextures(1, &slot.tex);
-            gles_.bindTexture(GL_TEXTURE_2D, slot.tex);
-            gles_.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            gles_.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            gles_.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            gles_.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            gles_.imageTargetTexture2D(GL_TEXTURE_2D, slot.image);
-
-            gles_.genFramebuffers(1, &slot.fbo);
-            gles_.bindFramebuffer(GL_FRAMEBUFFER, slot.fbo);
-            gles_.framebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
-                                       slot.tex, 0);
-            if (gles_.checkFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-                __android_log_print(ANDROID_LOG_WARN, kLogTag, "Genie FBO incomplete");
-                releaseOutputSlots();
-                return false;
-            }
-            slot.dirty = {};
-            slot.needsFullClear = true;
+            ++allocatedSlots_;
         }
-        gles_.bindFramebuffer(GL_FRAMEBUFFER, 0);
         fboWidth_.store(width, std::memory_order_release);
         fboHeight_.store(height, std::memory_order_release);
         return true;
@@ -2048,16 +2037,36 @@ private:
         if (req.genie.opening && checkedOpeningGen_ == req.generation && !openingDrawable_) {
             return res;
         }
-        const int slotCount = display_.txSetBufferWithRelease ? kSlotCount : kLegacySlotCount;
+        const int base = display_.txSetBufferWithRelease ? kFencedOverlaySlots : kLegacySlotCount;
+        const int slotCount = req.genie.opening ? allocatedSlots_ : std::min(allocatedSlots_, base);
+        if (slotCount <= 0) return res;
+        nextSlot_ %= slotCount;
         SlotBuffer* available = nullptr;
+        const auto isSignaled = [](int fd) { return fenceSignaled(fd); };
+        const auto closeFence = [](int fd) { close(fd); };
         for (int i = 0; i < slotCount; ++i) {
             auto& candidate = slots_[nextSlot_];
             nextSlot_ = (nextSlot_ + 1) % slotCount;
             if (!candidate.fbo || !candidate.ahb ||
-                (candidate.access && !candidate.access->fence.acquire(
-                         fenceSignaled, [](int fd) { close(fd); }))) continue;
+                (candidate.access && !candidate.access->fence.acquire(isSignaled, closeFence))) continue;
             available = &candidate;
             break;
+        }
+        if (!available && req.genie.opening && !disableExtraSlots_ &&
+            display_.txSetBufferWithRelease && allocatedSlots_ < openingOverlaySlotLimit(fboW, fboH)) {
+            // Expand only when all released-state checks fail. GLES allocation
+            // is on this worker; the desktop and compositor are never blocked.
+            auto& extra = slots_[allocatedSlots_];
+            if (allocateOutputSlot(extra, fboW, fboH)) {
+                ++allocatedSlots_;
+                if (extra.access && extra.access->fence.acquire(isSignaled, closeFence)) {
+                    available = &extra;
+                    noteOpenDiag(OpenDiag::ProjectionPool, allocatedSlots_);
+                }
+            } else {
+                // Retain the original working pool if optional growth fails.
+                disableExtraSlots_ = true;
+            }
         }
         // Dropping the projection is safer than overwriting an in-flight frame.
         if (!available) {
@@ -2336,6 +2345,8 @@ private:
     int capFenceFd_{-1};
     SlotBuffer slots_[kSlotCount]{};
     int nextSlot_{0};
+    int allocatedSlots_{0};  // GL worker only.
+    bool disableExtraSlots_{false};
 };
 
 GenieRenderer& instance() {

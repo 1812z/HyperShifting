@@ -1,10 +1,14 @@
 #include "overlay_buffer_fence.h"
+#include "overlay_buffer_pool.h"
 
 #include <cassert>
 #include <cstdio>
 
 int main() {
     using island::OverlayBufferFence;
+    assert(island::openingOverlaySlotLimit(1080, 2400) == 7);
+    assert(island::openingOverlaySlotLimit(1440, 3200) == 4);
+    assert(island::openingOverlaySlotLimit(0, 2400) == 4);
     OverlayBufferFence slot;
     bool ready = false;
     int closed = -1;

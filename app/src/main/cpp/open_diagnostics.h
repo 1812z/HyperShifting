@@ -40,6 +40,7 @@ enum class OpenDiag : uint8_t {
     ProjectionWorker,
     ProjectionLatch,
     ProjectionStartup,
+    ProjectionPool,
 };
 
 enum class OpenFrameStat { Fresh, Held, Drawn, Busy, Latched };
