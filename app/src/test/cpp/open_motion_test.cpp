@@ -109,6 +109,13 @@ void checkFunnel() {
             assert(flare.genie.topWidth < .7f * flare.genie.botWidth);
             assert(flare.genie.topY > seed.genie.topY && flare.genie.botY > seed.genie.botY);
             assert(flare.genie.blurPx > 0.f && flare.blurRadius == 0 && flare.displayBlurRadius == 0);
+            const float reveal = duration - lead;
+            const auto middle = motion.sample(lead + .50f * reveal);
+            const auto late = motion.sample(lead + .75f * reveal);
+            const auto settle = motion.sample(lead + .96f * reveal);
+            assert(middle.app.width > .57f * kWidth && middle.app.width < .70f * kWidth);
+            assert(late.app.width > .84f * kWidth && late.app.width < .95f * kWidth);
+            assert(settle.app.width >= kWidth - .01f && settle.app.height >= kHeight - .01f);
             auto prev = seed;
             bool crossfade = false;
             for (int i = 1; i <= 1000; ++i) {

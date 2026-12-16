@@ -109,6 +109,7 @@ struct OpenFlight {
     float lastNativeWidth{}, lastNativeHeight{}, lastCustomWidth{}, lastCustomHeight{};
     float revealBudgetMs{}, revealDelayMs{};
     bool holdingReveal{}, revealCommitted{}, stockTimingEligible{};
+    bool loggedRevealPose{}, loggedNearFullscreenPose{};
     unsigned frames{}, genieFrames{}, liveFrames{};
     bool log{};
 };
@@ -747,6 +748,20 @@ bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth
     *output = openFlight.motion.sample(sampleAt - openFlight.revealDelayMs,
                                        openFlight.revealBudgetMs - openFlight.revealDelayMs);
     output->openingRevealInMs = remainingGather;
+    if (openDiagnosticEnabled() && openFlight.config.cardTilt && output->app.alpha > .08f) {
+        const auto at = static_cast<int>((now - openFlight.requested) / 1'000'000);
+        if (!openFlight.loggedRevealPose) {
+            openFlight.loggedRevealPose = true;
+            noteOpenDiag(OpenDiag::RevealPose, at,
+                         static_cast<int>(openFlight.revealBudgetMs - openFlight.revealDelayMs));
+        }
+        if (!openFlight.loggedNearFullscreenPose &&
+            output->app.width >= .95f * openFlight.gate.screenWidth &&
+            output->app.height >= .95f * openFlight.gate.screenHeight) {
+            openFlight.loggedNearFullscreenPose = true;
+            noteOpenDiag(OpenDiag::NearFullscreenPose, at);
+        }
+    }
     if (openFlight.log || openFlight.stockTimingEligible) {
         if (openFlight.lastSample) {
             openFlight.maxInterval = std::max(openFlight.maxInterval, now - openFlight.lastSample);

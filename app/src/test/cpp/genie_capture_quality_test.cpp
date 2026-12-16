@@ -6,24 +6,40 @@
 int main() {
     using namespace island;
     CaptureProbe pixels{};
-    assert(!hasVisibleCaptureContent(pixels, 1.f));
+    assert(!measureCaptureQuality(pixels).usable());
 
     pixels.fill({224, 224, 224, 255});  // Cold white launch background.
-    assert(!hasVisibleCaptureContent(pixels, 1.f));
-    pixels[0] = {230, 229, 224, 255};  // Tiny noise is insufficient.
-    assert(!hasVisibleCaptureContent(pixels, 1.f));
-    pixels[1] = {99, 115, 153, 255};
-    assert(hasVisibleCaptureContent(pixels, 1.f));
+    auto quality = measureCaptureQuality(pixels);
+    assert(quality.coveredPercent == 100 && quality.spread == 0 && !quality.usable());
+    for (int x = 0; x < kCaptureProbeSize; ++x) {
+        pixels[x] = {0, 0, 0, 255};  // Outer window/letterbox border.
+    }
+    pixels[7 * kCaptureProbeSize + 7] = {0, 0, 0, 255};  // Single noisy pixel.
+    assert(!measureCaptureQuality(pixels).usable());
 
-    pixels.fill({48, 48, 48, 64});  // A uniform image with different coverage.
-    pixels[4] = {96, 96, 96, 128};
-    assert(!hasVisibleCaptureContent(pixels, .5f));
-    pixels[1] = {8, 12, 12, 64};
-    assert(hasVisibleCaptureContent(pixels, .5f));
+    // The old seed crop only saw the flat header. The full-source probe sees
+    // real content near the bottom and remains valid if the UVs are flipped.
+    for (int y = 39; y < 52; ++y) {
+        for (int x = 11; x < 41; ++x) pixels[y * kCaptureProbeSize + x] = {31, 78, 113, 255};
+    }
+    quality = measureCaptureQuality(pixels);
+    assert(quality.usable() && quality.spread == 193);
+    for (int y = 0; y < kCaptureProbeSize / 2; ++y) {
+        for (int x = 0; x < kCaptureProbeSize; ++x) {
+            std::swap(pixels[y * kCaptureProbeSize + x],
+                      pixels[(kCaptureProbeSize - y - 1) * kCaptureProbeSize + x]);
+        }
+    }
+    assert(measureCaptureQuality(pixels).usable());
+
+    pixels.fill({48, 48, 48, 128});  // Uniform color with varied coverage.
+    for (int p = 0; p < kCaptureProbeSize * 20; ++p) pixels[p] = {96, 96, 96, 255};
+    assert(!measureCaptureQuality(pixels).usable());
 
     pixels.fill({0, 0, 0, 0});
-    pixels[2] = {31, 31, 31, 32};
-    pixels[3] = {12, 11, 10, 32};
-    assert(!hasVisibleCaptureContent(pixels, .12f));
-    std::puts("Genie capture probe rejects blank/transparent snapshots and accepts actual contrast");
+    for (int x = 0; x < kCaptureProbeSize; ++x) {
+        for (int y = 0; y < 25; ++y) pixels[y * kCaptureProbeSize + x] = {31, 31, 31, 255};
+    }
+    assert(!measureCaptureQuality(pixels).usable());
+    std::puts("Full-source probe sees content below flat header and rejects blank, noise or opacity-only differences");
 }

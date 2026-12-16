@@ -252,6 +252,7 @@ struct GlesApi {
     decltype(&glDeleteTextures) deleteTextures{};
     decltype(&glBindTexture) bindTexture{};
     decltype(&glTexParameteri) texParameteri{};
+    decltype(&glTexImage2D) texImage2D{};
     decltype(&glActiveTexture) activeTexture{};
     decltype(&glGenFramebuffers) genFramebuffers{};
     decltype(&glDeleteFramebuffers) deleteFramebuffers{};
@@ -520,6 +521,7 @@ bool loadGlesApi(GlesApi& g) {
     eglExtSym(g, "eglWaitSyncKHR", g.waitSyncKhr);
     eglExtSym(g, "eglDupNativeFenceFDANDROID", g.dupNativeFenceFd);
     eglExtSym(g, "glEGLImageTargetTexture2DOES", g.imageTargetTexture2D);
+    dynSym(gl, "glTexImage2D", g.texImage2D);  // Opening probe only; close does not depend on it.
     return g.createImageKhr && g.destroyImageKhr && g.getNativeClientBuffer &&
            g.imageTargetTexture2D;
 }
@@ -1610,6 +1612,7 @@ private:
     }
 
     void releaseOutputSlots() {
+        releaseProbeTargets();
         for (auto& slot : slots_) {
             if (slot.fbo) {
                 gles_.deleteFramebuffers(1, &slot.fbo);
@@ -1819,6 +1822,101 @@ private:
         }
     }
 
+    void drawCapturedQuad(const float (&quad)[8], int viewportW, int viewportH,
+                         const GenieWarp& g, float cropTop, float cropH) {
+        gles_.useProgram(program_);
+        gles_.uniform2f(uScreenLoc_, static_cast<float>(viewportW), static_cast<float>(viewportH));
+        gles_.activeTexture(GL_TEXTURE0);
+        gles_.bindTexture(GL_TEXTURE_EXTERNAL_OES, capTex_);
+        gles_.uniform1i(uTexLoc_, 0);
+        gles_.uniform1f(uTopYLoc_, g.topY);
+        gles_.uniform1f(uBotYLoc_, g.botY);
+        gles_.uniform1f(uTopCXLoc_, g.topCenterX);
+        gles_.uniform1f(uTopWLoc_, g.topWidth);
+        gles_.uniform1f(uBotCXLoc_, g.botCenterX);
+        gles_.uniform1f(uBotWLoc_, g.botWidth);
+        gles_.uniform1f(uRadiusLoc_, g.radius);
+        gles_.uniform1f(uAlphaLoc_, g.alpha);
+        gles_.uniform1f(uCropTopLoc_, cropTop);
+        gles_.uniform1f(uCropHLoc_, cropH);
+        gles_.uniform1f(uBlurPxLoc_, g.blurPx);
+        gles_.enableVertexAttribArray(static_cast<GLuint>(aPosLoc_));
+        gles_.vertexAttribPointer(static_cast<GLuint>(aPosLoc_), 2, GL_FLOAT, GL_FALSE, 0, quad);
+        gles_.drawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        gles_.disableVertexAttribArray(static_cast<GLuint>(aPosLoc_));
+    }
+
+    void releaseProbeTargets() {
+        if (probeFbo_) gles_.deleteFramebuffers(1, &probeFbo_);
+        if (probeTex_) gles_.deleteTextures(1, &probeTex_);
+        probeFbo_ = 0;
+        probeTex_ = 0;
+    }
+
+    bool ensureProbeTargets() {
+        if (probeFbo_) return true;
+        if (!gles_.texImage2D) return false;
+        gles_.genTextures(1, &probeTex_);
+        gles_.bindTexture(GL_TEXTURE_2D, probeTex_);
+        gles_.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        gles_.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        gles_.texImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kCaptureProbeSize, kCaptureProbeSize,
+                         0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        gles_.genFramebuffers(1, &probeFbo_);
+        gles_.bindFramebuffer(GL_FRAMEBUFFER, probeFbo_);
+        gles_.framebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, probeTex_, 0);
+        if (!probeTex_ || !probeFbo_ ||
+            gles_.checkFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            gles_.bindFramebuffer(GL_FRAMEBUFFER, 0);
+            releaseProbeTargets();
+            return false;
+        }
+        return true;
+    }
+
+    bool probeOpeningCapture(uint64_t generation) {
+        CaptureQuality quality{};
+        if (!ensureProbeTargets()) {
+            noteOpenDiag(OpenDiag::CaptureFailed, 7);  // dedicated probe target unavailable
+        } else {
+            // This FBO is never submitted to SurfaceFlinger. Sample the source
+            // with all texture coordinates, no crop/blur/low seed alpha.
+            gles_.bindFramebuffer(GL_FRAMEBUFFER, probeFbo_);
+            gles_.viewport(0, 0, kCaptureProbeSize, kCaptureProbeSize);
+            gles_.disable(GL_BLEND);
+            gles_.disable(GL_SCISSOR_TEST);
+            gles_.clearColor(0.f, 0.f, 0.f, 0.f);
+            gles_.clear(GL_COLOR_BUFFER_BIT);
+            const float edge = kCaptureProbeSize;
+            const float quad[8] = {0.f, 0.f, edge, 0.f, 0.f, edge, edge, edge};
+            GenieWarp rect{};
+            rect.botY = edge;
+            rect.topCenterX = rect.botCenterX = edge * .5f;
+            rect.topWidth = rect.botWidth = edge;
+            rect.alpha = 1.f;
+            drawCapturedQuad(quad, kCaptureProbeSize, kCaptureProbeSize, rect, 0.f, 1.f);
+
+            CaptureProbe pixels{};
+            gles_.readPixels(0, 0, kCaptureProbeSize, kCaptureProbeSize,
+                             GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+            const GLenum error = gles_.glError();
+            gles_.clear(GL_COLOR_BUFFER_BIT);
+            gles_.bindFramebuffer(GL_FRAMEBUFFER, 0);
+            if (error == GL_NO_ERROR) {
+                quality = measureCaptureQuality(pixels);
+            } else {
+                noteOpenDiag(OpenDiag::CaptureFailed, 8, static_cast<int>(error));
+            }
+        }
+        checkedOpeningGen_ = generation;
+        openingDrawable_ = quality.usable();
+        if (!openingDrawable_) {
+            openingRejectedCaptureGen_.store(generation, std::memory_order_release);
+            noteOpenDiag(OpenDiag::CaptureBlank, quality.coveredPercent, quality.spread);
+        }
+        return openingDrawable_;
+    }
+
     RenderResult executeRender(const RenderRequest& req) {
         RenderResult res{};
         res.seq = req.seq;
@@ -1859,6 +1957,9 @@ private:
         }
 
         const GenieWarp& g = req.genie;
+        if (g.opening && checkedOpeningGen_ != req.generation && !probeOpeningCapture(req.generation)) {
+            return res;
+        }
         const float minLeft = std::min(g.topCenterX - g.topWidth * .5f,
                                        g.botCenterX - g.botWidth * .5f);
         const float maxRight = std::max(g.topCenterX + g.topWidth * .5f,
@@ -1892,54 +1993,7 @@ private:
             const float y1 = static_cast<float>(newDirty.y + newDirty.h);
             const float quad[8] = {x0, y0, x1, y0, x0, y1, x1, y1};
 
-            gles_.useProgram(program_);
-            gles_.uniform2f(uScreenLoc_, static_cast<float>(fboW), static_cast<float>(fboH));
-            gles_.activeTexture(GL_TEXTURE0);
-            gles_.bindTexture(GL_TEXTURE_EXTERNAL_OES, capTex_);
-            gles_.uniform1i(uTexLoc_, 0);
-            gles_.uniform1f(uTopYLoc_, g.topY);
-            gles_.uniform1f(uBotYLoc_, g.botY);
-            gles_.uniform1f(uTopCXLoc_, g.topCenterX);
-            gles_.uniform1f(uTopWLoc_, g.topWidth);
-            gles_.uniform1f(uBotCXLoc_, g.botCenterX);
-            gles_.uniform1f(uBotWLoc_, g.botWidth);
-            gles_.uniform1f(uRadiusLoc_, g.radius);
-            gles_.uniform1f(uAlphaLoc_, g.alpha);
-            gles_.uniform1f(uCropTopLoc_, req.cropTop);
-            gles_.uniform1f(uCropHLoc_, req.cropH);
-            gles_.uniform1f(uBlurPxLoc_, g.blurPx);
-            gles_.enableVertexAttribArray(static_cast<GLuint>(aPosLoc_));
-            gles_.vertexAttribPointer(static_cast<GLuint>(aPosLoc_), 2, GL_FLOAT, GL_FALSE, 0, quad);
-            gles_.drawArrays(GL_TRIANGLE_STRIP, 0, 4);
-            gles_.disableVertexAttribArray(static_cast<GLuint>(aPosLoc_));
-            if (g.opening && checkedOpeningGen_ != req.generation) {
-                // Some first launching buffers have opacity but no content.
-                // Probe only the first usable frame, locally on the worker
-                // with no logging or retained pixels; never cover the live
-                // app with a flat or transparent capture.
-                CaptureProbe probe{};
-                for (size_t row = 0; row < 3; ++row) {
-                    const float v = .23f + .27f * row;
-                    const float py = g.topY + v * (g.botY - g.topY);
-                    const float p = std::pow(v, .78f);
-                    const float s = p * p * (3.f - 2.f * p);
-                    const float cx = g.topCenterX + (g.botCenterX - g.topCenterX) * s;
-                    const float width = g.topWidth + (g.botWidth - g.topWidth) * s;
-                    for (size_t col = 0; col < 3; ++col) {
-                        const float px = cx + width * (-.26f + .26f * col);
-                        const int x = std::clamp(static_cast<int>(std::lround(px)), 0, fboW - 1);
-                        const int y = std::clamp(static_cast<int>(std::lround(py)), 0, fboH - 1);
-                        gles_.readPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE,
-                                         probe[row * 3 + col].data());
-                    }
-                }
-                checkedOpeningGen_ = req.generation;
-                openingDrawable_ = hasVisibleCaptureContent(probe, g.alpha);
-                if (!openingDrawable_) {
-                    openingRejectedCaptureGen_.store(req.generation, std::memory_order_release);
-                    noteOpenDiag(OpenDiag::CaptureBlank);
-                }
-            }
+            drawCapturedQuad(quad, fboW, fboH, g, req.cropTop, req.cropH);
             if (!g.opening && !loggedDrawDiag_) {
                 loggedDrawDiag_ = true;
                 const int cx = std::clamp(static_cast<int>(std::lround(0.5f * (g.topCenterX + g.botCenterX))),
@@ -1958,8 +2012,6 @@ private:
         }
         slot.dirty = newDirty;
         gles_.bindFramebuffer(GL_FRAMEBUFFER, 0);
-        if (g.opening && !openingDrawable_) return res;
-
         int fenceFd = -1;
         if (gles_.createSyncKhr && gles_.dupNativeFenceFd && gles_.destroySyncKhr) {
             EGLSyncKHR sync = gles_.createSyncKhr(dpy_, EGL_SYNC_NATIVE_FENCE_ANDROID, nullptr);
@@ -2142,6 +2194,7 @@ private:
     AHardwareBuffer* capAhb_{nullptr};
     EGLImageKHR capImage_{EGL_NO_IMAGE_KHR};
     GLuint capTex_{0};
+    GLuint probeTex_{0}, probeFbo_{0};
     int capFenceFd_{-1};
     SlotBuffer slots_[kSlotCount]{};
     int nextSlot_{0};

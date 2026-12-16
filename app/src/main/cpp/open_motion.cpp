@@ -70,9 +70,15 @@ FlightFrame sampleOpeningFunnel(const OpenMotionConfig& c, const OpenAnchor& anc
     const float start = holeBottom > 0.f ? std::clamp(holeBottom, .02f * h, .055f * h)
                                          : std::clamp(anchor.islandTop, .02f * h, .045f * h);
     const float fromX = c.holeX > 0.f ? c.holeX : (anchor.centerX > 0.f ? anchor.centerX : w * .5f);
-    const float expansion = 1.f - std::pow(1.f - smooth(0.f, 1.f, u), 2.5f);
+    // A front-loaded expansion used to make the last 30% of the window
+    // animation nearly static. Keep meaningful geometric motion through the
+    // latter half, but leave a short stationary frame margin before handoff.
+    const float geometry = unit(u / .96f);
+    const float remaining = 1.f - geometry;
+    const float expansion = smooth(0.f, 1.f, geometry) +
+                            .8f * geometry * geometry * remaining * remaining;
     const float width = w * mix(.19f, 1.f, expansion);
-    const float height = mix(.036f * h, width * h / w, smooth(0.f, .35f, u));
+    const float height = mix(.036f * h, width * h / w, smooth(0.f, .48f, u));
     const float top = (start + .045f * h * smooth(0.f, .24f, u)) * (1.f - expansion);
     const float cx = mix(std::clamp(fromX, .4f * w, .6f * w), w * .5f, expansion);
     const float screenCorner = c.screenCornerRadius > 0.f ? c.screenCornerRadius : .095f * w;

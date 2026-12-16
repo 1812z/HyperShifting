@@ -31,6 +31,8 @@ enum class OpenDiag : uint8_t {
     EndTiming,
     StockBackgroundHeld,
     LiveSelfBlur,
+    RevealPose,
+    NearFullscreenPose,
 };
 
 #ifndef NDEBUG
