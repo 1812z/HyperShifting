@@ -3,6 +3,7 @@
 
 #include "genie_capture_quality.h"
 #include "opening_render_match.h"
+#include "overlay_buffer_fence.h"
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -23,7 +24,10 @@
 #include <cstddef>
 #include <cstring>
 #include <dlfcn.h>
+#include <memory>
 #include <mutex>
+#include <poll.h>
+#include <utility>
 #include <thread>
 #include <unistd.h>
 
@@ -44,7 +48,8 @@ constexpr uint32_t kNativeTxMutLoadInstr = 0xf9400000u;  // ldr x0, [x0]
 constexpr uint32_t kOverlayFlags = 0x40004u;             // eFXSurfaceBufferState | eHidden
 constexpr int32_t kRgba8888Format = 1;
 constexpr float kCaptureScale = 0.75f;
-constexpr int kSlotCount = 3;
+constexpr int kLegacySlotCount = 3;
+constexpr int kSlotCount = 4;
 constexpr auto kRenderTimeout = std::chrono::milliseconds(4);
 constexpr auto kIdleReleaseDelay = std::chrono::milliseconds(2000);
 constexpr auto kTransitionHostMaxAge = std::chrono::milliseconds(4000);
@@ -95,7 +100,39 @@ struct DirtyRect {
     int x{}, y{}, w{}, h{};
 };
 
+bool fenceSignaled(int fd) {
+    pollfd pfd{fd, POLLIN, 0};
+    return poll(&pfd, 1, 0) == 1 && (pfd.revents & POLLIN) != 0 &&
+           (pfd.revents & (POLLERR | POLLNVAL)) == 0;
+}
+
+struct BufferAccess {
+    BufferAccess(AHardwareBuffer* b, void (*acquire)(AHardwareBuffer*),
+                 void (*release)(AHardwareBuffer*)) : buffer(b), releaseBuffer(release) {
+        acquire(buffer);
+    }
+    ~BufferAccess() {
+        fence.dispose([](int fd) { close(fd); });
+        releaseBuffer(buffer);
+    }
+    AHardwareBuffer* const buffer;
+    void (*const releaseBuffer)(AHardwareBuffer*);
+    OverlayBufferFence fence;
+};
+
+struct BufferLease {
+    explicit BufferLease(const std::shared_ptr<BufferAccess>& buffer) : access(buffer) {}
+    ~BufferLease() { if (access) access->fence.release(); }
+    static void released(void* context, int fd) {
+        std::unique_ptr<BufferLease> self(static_cast<BufferLease*>(context));
+        self->access->fence.release(fd);
+        self->access.reset();
+    }
+    std::shared_ptr<BufferAccess> access;
+};
+
 struct SlotBuffer {
+    std::shared_ptr<BufferAccess> access;
     AHardwareBuffer* ahb{};
     EGLImageKHR image{EGL_NO_IMAGE_KHR};
     GLuint tex{};
@@ -153,6 +190,8 @@ struct DisplayOverlayApi {
     using TxDeleteFn = void (*)(ASurfaceTransaction*);
     using TxApplyFn = void (*)(ASurfaceTransaction*);
     using TxSetBufferFn = void (*)(ASurfaceTransaction*, ASurfaceControl*, AHardwareBuffer*, int);
+    using TxSetBufferWithReleaseFn = void (*)(ASurfaceTransaction*, ASurfaceControl*,
+            AHardwareBuffer*, int, void*, void (*)(void*, int));
     using TxSetVisibilityFn = void (*)(ASurfaceTransaction*, ASurfaceControl*,
                                        enum ASurfaceTransactionVisibility);
     using TxSetTransparencyFn = void (*)(ASurfaceTransaction*, ASurfaceControl*,
@@ -197,6 +236,7 @@ struct DisplayOverlayApi {
     TxDeleteFn txDelete{};
     TxApplyFn txApply{};
     TxSetBufferFn txSetBuffer{};
+    TxSetBufferWithReleaseFn txSetBufferWithRelease{};
     TxSetVisibilityFn txSetVisibility{};
     TxSetTransparencyFn txSetTransparency{};
     JniGetCreatedJavaVMsFn jniGetCreatedJavaVMs{};
@@ -270,6 +310,7 @@ struct GlesApi {
     decltype(&glDisableVertexAttribArray) disableVertexAttribArray{};
     decltype(&glDrawArrays) drawArrays{};
     decltype(&glFlush) flush{};
+    decltype(&glFinish) finish{};
     decltype(&glGetError) glError{};
     decltype(&glReadPixels) readPixels{};
     PFNGLEGLIMAGETARGETTEXTURE2DOESPROC imageTargetTexture2D{};
@@ -304,6 +345,7 @@ struct RenderResult {
     bool ok{};
     int64_t queuedNs{};
     GenieWarp pose{};
+    std::unique_ptr<BufferLease> lease;
 };
 
 const void* vtablePtr(const void* raw) {
@@ -435,6 +477,8 @@ bool loadDisplayOverlayApi(DisplayOverlayApi& out) {
         dynSym(android, "ASurfaceTransaction_setPosition", out.txSetPosition);
         dynSym(android, "ASurfaceTransaction_setCrop", out.txSetCrop);
         dynSym(android, "ASurfaceTransaction_setZOrder", out.txSetZOrder);
+        out.txSetBufferWithRelease = reinterpret_cast<DisplayOverlayApi::TxSetBufferWithReleaseFn>(
+                dlsym(android, "ASurfaceTransaction_setBufferWithRelease"));
         dynSym(android, "ASurfaceTransaction_setBufferAlpha", out.txSetBufferAlpha);
         dynSym(android, "ASurfaceTransaction_setBufferDataSpace", out.txSetBufferDataSpace);
         sym(ui, "Root_leash", out.rootLeash);
@@ -510,6 +554,7 @@ bool loadGlesApi(GlesApi& g) {
               dynSym(gl, "glDisableVertexAttribArray", g.disableVertexAttribArray) &&
               dynSym(gl, "glDrawArrays", g.drawArrays) &&
               dynSym(gl, "glFlush", g.flush) &&
+              dynSym(gl, "glFinish", g.finish) &&
               dynSym(gl, "glGetError", g.glError) &&
               dynSym(gl, "glReadPixels", g.readPixels);
     if (!ok) return false;
@@ -553,6 +598,7 @@ uniform float uAlpha;
 uniform float uCropTop;
 uniform float uCropH;
 uniform float uBlurPx;
+uniform float uOpening;
 out vec4 fragColor;
 void main() {
     float H = max(uBotY - uTopY, 1.0);
@@ -560,11 +606,17 @@ void main() {
     float p = pow(max(v, 1e-4), 0.78);
     float s = p * p * (3.0 - 2.0 * p);
     float cx = mix(uTopCX, uBotCX, s);
-    float hw = max(0.5 * mix(uTopW, uBotW, s), 1.0);
+    // Only opening narrows inward relative to a straight top-to-bottom chord.
+    // v*(.22+.78*v) is monotone and smaller than v for all interior rows.
+    float openingSide = v * (0.22 + 0.78 * v);
+    float side = mix(s, openingSide, uOpening);
+    float hw = max(0.5 * mix(uTopW, uBotW, side), 1.0);
     float dx = vScreenPos.x - cx;
     float ds_dv = 4.68 * pow(max(v, 1e-4), 0.56) * (1.0 - p);
     float signX = dx < 0.0 ? -1.0 : 1.0;
-    float slope = clamp(ds_dv * (signX * (uBotCX - uTopCX) + 0.5 * (uBotW - uTopW)) / H, -6.0, 6.0);
+    float dSide_dv = mix(ds_dv, 0.22 + 1.56 * v, uOpening);
+    float slope = clamp((signX * ds_dv * (uBotCX - uTopCX)
+                        + 0.5 * dSide_dv * (uBotW - uTopW)) / H, -6.0, 6.0);
     float rTop = min(uRadius, min(uTopW, H) * 0.5);
     float rBot = min(uRadius, min(uBotW, H) * 0.5);
     float r = clamp(mix(rTop, rBot, v), 0.0, min(hw, H * 0.5));
@@ -623,17 +675,24 @@ uniform float uAlpha;
 uniform float uCropTop;
 uniform float uCropH;
 uniform float uBlurPx;
+uniform float uOpening;
 void main() {
     float H = max(uBotY - uTopY, 1.0);
     float v = clamp((vScreenPos.y - uTopY) / H, 0.0, 1.0);
     float p = pow(max(v, 0.0001), 0.78);
     float s = p * p * (3.0 - 2.0 * p);
     float cx = mix(uTopCX, uBotCX, s);
-    float hw = max(0.5 * mix(uTopW, uBotW, s), 1.0);
+    // Only opening narrows inward relative to a straight top-to-bottom chord.
+    // v*(.22+.78*v) is monotone and smaller than v for all interior rows.
+    float openingSide = v * (0.22 + 0.78 * v);
+    float side = mix(s, openingSide, uOpening);
+    float hw = max(0.5 * mix(uTopW, uBotW, side), 1.0);
     float dx = vScreenPos.x - cx;
     float ds_dv = 4.68 * pow(max(v, 0.0001), 0.56) * (1.0 - p);
     float signX = dx < 0.0 ? -1.0 : 1.0;
-    float slope = clamp(ds_dv * (signX * (uBotCX - uTopCX) + 0.5 * (uBotW - uTopW)) / H, -6.0, 6.0);
+    float dSide_dv = mix(ds_dv, 0.22 + 1.56 * v, uOpening);
+    float slope = clamp((signX * ds_dv * (uBotCX - uTopCX)
+                        + 0.5 * dSide_dv * (uBotW - uTopW)) / H, -6.0, 6.0);
     float rTop = min(uRadius, min(uTopW, H) * 0.5);
     float rBot = min(uRadius, min(uBotW, H) * 0.5);
     float r = clamp(mix(rTop, rBot, v), 0.0, min(hw, H * 0.5));
@@ -841,7 +900,8 @@ public:
     }
 
     OpeningGeniePreparation openingPreparation(uint64_t generation) {
-        if (!ready_ || lastStartedGen_.load(std::memory_order_acquire) != generation ||
+        if (!ready_ || !display_.txSetBufferWithRelease ||
+            lastStartedGen_.load(std::memory_order_acquire) != generation ||
             openingFailedCaptureGen_.load(std::memory_order_acquire) == generation ||
             (openingRejectedCaptureGen_.load(std::memory_order_acquire) == generation &&
              openingRetriedGen_.load(std::memory_order_acquire) == generation)) {
@@ -858,7 +918,7 @@ public:
                         const WindowFrame& appFrame, const GenieWarp& genie,
                         float sourceWidth, float sourceHeight, float screenWidth,
                         float screenHeight, float revealInMs) {
-        if (!ready_ || !appSurface || !genie.opening) return;
+        if (!ready_ || !display_.txSetBufferWithRelease || !appSurface || !genie.opening) return;
         if (lastStartedGen_.load(std::memory_order_acquire) != generation) {
             startCapture(generation, appSurface, sourceWidth, sourceHeight, screenWidth,
                          screenHeight, /*opening=*/true);
@@ -906,7 +966,8 @@ public:
     bool render(void* transaction, uint64_t generation, const void* appSurface,
                 const WindowFrame& appFrame, const GenieWarp& genie, float sourceWidth,
                 float sourceHeight, float screenWidth, float screenHeight) {
-        if (!ready_ || !transaction || !appSurface || !genie.active) return false;
+        if (!ready_ || !transaction || !appSurface || !genie.active ||
+            (genie.opening && !display_.txSetBufferWithRelease)) return false;
         if (lastStartedGen_.load(std::memory_order_acquire) != generation) {
             startCapture(generation, appSurface, sourceWidth, sourceHeight, screenWidth,
                          screenHeight, genie.opening);
@@ -946,7 +1007,7 @@ public:
                 seq - renderRes_.seq <= 3 &&
                 matchesOpeningPose(renderRes_.pose, genie, screenWidth, screenHeight,
                                    (nowNs - renderRes_.queuedNs) / 1e6f, handoff)) {
-                res = renderRes_;
+                res = std::move(renderRes_);
                 renderRes_.fenceFd = -1;
                 renderRes_.ok = false;
             }
@@ -976,8 +1037,9 @@ public:
                 return renderRes_.seq >= seq || !renderReq_.pending;
             });
             if (done && renderRes_.seq == seq && renderRes_.ok && renderRes_.ahb) {
-                res = renderRes_;
+                res = std::move(renderRes_);
                 renderRes_.fenceFd = -1;
+                renderRes_.ok = false;
             }
         }
 
@@ -1103,8 +1165,15 @@ private:
     }
 
     void applyNativeOverlayParamsLocked(ASurfaceTransaction* nativeTx, ASurfaceControl* asOverlay,
-                                        uint64_t generation, const RenderResult& res) {
-        display_.txSetBuffer(nativeTx, asOverlay, res.ahb, res.fenceFd);
+                                        uint64_t generation, RenderResult& res) {
+        if (res.lease) {
+            // May release synchronously when a transaction replaces an unlatched buffer.
+            display_.txSetBufferWithRelease(nativeTx, asOverlay, res.ahb, res.fenceFd,
+                                            res.lease.release(), BufferLease::released);
+        } else {
+            display_.txSetBuffer(nativeTx, asOverlay, res.ahb, res.fenceFd);
+        }
+        res.fenceFd = -1;
         display_.txSetTransparency(nativeTx, asOverlay,
                                    ASURFACE_TRANSACTION_TRANSPARENCY_TRANSLUCENT);
         if (display_.txSetBufferDataSpace) {
@@ -1585,6 +1654,7 @@ private:
         uCropTopLoc_ = gles_.getUniformLocation(program_, "uCropTop");
         uCropHLoc_ = gles_.getUniformLocation(program_, "uCropH");
         uBlurPxLoc_ = gles_.getUniformLocation(program_, "uBlurPx");
+        uOpeningLoc_ = gles_.getUniformLocation(program_, "uOpening");
         if (aPosLoc_ < 0 || uTexLoc_ < 0) return false;
 
         eglReady_ = true;
@@ -1626,6 +1696,7 @@ private:
                 gles_.destroyImageKhr(dpy_, slot.image);
                 slot.image = EGL_NO_IMAGE_KHR;
             }
+            slot.access.reset();
             if (slot.ahb) {
                 display_.ahbRelease(slot.ahb);
                 slot.ahb = nullptr;
@@ -1655,12 +1726,18 @@ private:
                      AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
 
         const EGLint imgAttribs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
-        for (auto& slot : slots_) {
+        const int slotCount = display_.txSetBufferWithRelease ? kSlotCount : kLegacySlotCount;
+        for (int i = 0; i < slotCount; ++i) {
+            auto& slot = slots_[i];
             if (display_.ahbAlloc(&desc, &slot.ahb) != 0 || !slot.ahb) {
                 __android_log_print(ANDROID_LOG_WARN, kLogTag, "Genie ahbAlloc failed %dx%d",
                                     width, height);
                 releaseOutputSlots();
                 return false;
+            }
+            if (display_.txSetBufferWithRelease) {
+                slot.access = std::make_shared<BufferAccess>(
+                        slot.ahb, display_.ahbAcquire, display_.ahbRelease);
             }
             EGLClientBuffer clientBuf = gles_.getNativeClientBuffer(slot.ahb);
             slot.image = clientBuf ? gles_.createImageKhr(dpy_, EGL_NO_CONTEXT,
@@ -1840,6 +1917,7 @@ private:
         gles_.uniform1f(uCropTopLoc_, cropTop);
         gles_.uniform1f(uCropHLoc_, cropH);
         gles_.uniform1f(uBlurPxLoc_, g.blurPx);
+        gles_.uniform1f(uOpeningLoc_, g.opening ? 1.f : 0.f);
         gles_.enableVertexAttribArray(static_cast<GLuint>(aPosLoc_));
         gles_.vertexAttribPointer(static_cast<GLuint>(aPosLoc_), 2, GL_FLOAT, GL_FALSE, 0, quad);
         gles_.drawArrays(GL_TRIANGLE_STRIP, 0, 4);
@@ -1934,9 +2012,21 @@ private:
         if (req.genie.opening && checkedOpeningGen_ == req.generation && !openingDrawable_) {
             return res;
         }
-        SlotBuffer& slot = slots_[nextSlot_];
-        nextSlot_ = (nextSlot_ + 1) % kSlotCount;
-        if (!slot.fbo || !slot.ahb) return res;
+        const int slotCount = display_.txSetBufferWithRelease ? kSlotCount : kLegacySlotCount;
+        SlotBuffer* available = nullptr;
+        for (int i = 0; i < slotCount; ++i) {
+            auto& candidate = slots_[nextSlot_];
+            nextSlot_ = (nextSlot_ + 1) % slotCount;
+            if (!candidate.fbo || !candidate.ahb ||
+                (candidate.access && !candidate.access->fence.acquire(
+                         fenceSignaled, [](int fd) { close(fd); }))) continue;
+            available = &candidate;
+            break;
+        }
+        // Dropping the projection is safer than overwriting an in-flight frame.
+        if (!available) return res;
+        SlotBuffer& slot = *available;
+        if (slot.access) res.lease = std::make_unique<BufferLease>(slot.access);
 
         if (capFenceFd_ >= 0) {
             if (gles_.createSyncKhr && gles_.waitSyncKhr && gles_.destroySyncKhr) {
@@ -2020,9 +2110,10 @@ private:
                 fenceFd = gles_.dupNativeFenceFd(dpy_, sync);
                 gles_.destroySyncKhr(dpy_, sync);
             }
-        } else {
-            gles_.flush();
         }
+        // A missing acquire fence is only legal once all producer writes are done.
+        // This is the GL worker, never the launcher frame thread.
+        if (fenceFd < 0) gles_.finish();
 
         res.ahb = slot.ahb;
         res.fenceFd = fenceFd;
@@ -2079,6 +2170,11 @@ private:
             }
 
             if (doIdle) {
+                {
+                    std::lock_guard lock(stateLock_);
+                    if (renderRes_.fenceFd >= 0) close(renderRes_.fenceFd);
+                    renderRes_ = {};
+                }
                 releaseCaptureTexture();
                 releaseOutputSlots();
                 releaseStaleHosts();
@@ -2098,7 +2194,7 @@ private:
                     if (renderRes_.fenceFd >= 0) {
                         close(renderRes_.fenceFd);
                     }
-                    renderRes_ = res;
+                    renderRes_ = std::move(res);
                 }
                 resultCv_.notify_all();
             } else if (runStandalone) {
@@ -2189,7 +2285,7 @@ private:
     GLint uRadiusLoc_{-1};
     GLint uAlphaLoc_{-1};
     GLint uCropTopLoc_{-1};
-    GLint uCropHLoc_{-1}, uBlurPxLoc_{-1};
+    GLint uCropHLoc_{-1}, uBlurPxLoc_{-1}, uOpeningLoc_{-1};
 
     AHardwareBuffer* capAhb_{nullptr};
     EGLImageKHR capImage_{EGL_NO_IMAGE_KHR};
