@@ -24,6 +24,10 @@ inline float openingHoldLimitMs(float revealBudgetMs) {
     return std::clamp(revealBudgetMs - 112.f, 0.f, 36.f);
 }
 
+inline float openingProjectionLeadMs(float frameIntervalMs) {
+    return std::clamp(frameIntervalMs * 1.45f, 8.f, 22.f);
+}
+
 // A generation can enter Warp once, then leave it for Live. After the live
 // app is shown, an arriving capture must never take ownership for that open.
 struct OpeningProjectionAdmission {
@@ -62,8 +66,11 @@ inline bool matchesOpeningPose(const GenieWarp& from, const GenieWarp& to,
     if (!(from.opening && to.opening && from.active && to.active &&
           ageMs >= 0.f && ageMs <= (handingOff ? 24.f : 34.f))) return false;
     const float tol = handingOff ? .012f : .14f;
+    // The bottom stretches much faster than the edges. While only the
+    // projection is visible, allow a bounded extra bottom delta for a late frame.
+    const float bottomTol = handingOff ? tol : .19f;
     return std::abs(from.topY - to.topY) < tol * screenHeight &&
-           std::abs(from.botY - to.botY) < tol * screenHeight &&
+           std::abs(from.botY - to.botY) < bottomTol * screenHeight &&
            std::abs(from.topWidth - to.topWidth) < tol * screenWidth &&
            std::abs(from.botWidth - to.botWidth) < tol * screenWidth &&
            std::abs(from.topCenterX - to.topCenterX) < tol * screenWidth &&

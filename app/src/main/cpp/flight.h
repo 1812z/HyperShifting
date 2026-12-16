@@ -56,6 +56,8 @@ struct FlightFrame {
     float seedOverlapMs{};
     // Positive only while opening waits for the old notification to gather.
     float openingRevealInMs{};
+    // Optional next compositor pose; current app bounds and handoff stay authoritative.
+    GenieWarp openingNextWarp{};
     // The initial app sample marks the handoff transaction for both surfaces.
     bool preserveAppTransform{};
     // Signals SystemUI to emerge the punch-hole capsule while the app card is still flying.

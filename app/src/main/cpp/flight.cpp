@@ -108,6 +108,8 @@ struct OpenFlight {
     int64_t firstSample{}, lastSample{}, maxInterval{};
     float lastNativeWidth{}, lastNativeHeight{}, lastCustomWidth{}, lastCustomHeight{};
     float revealBudgetMs{}, revealDelayMs{};
+    int64_t lastProjectionSample{};
+    float projectionIntervalMs{8.33f};
     bool holdingReveal{}, revealCommitted{}, stockTimingEligible{};
     bool loggedRevealPose{}, loggedNearFullscreenPose{};
     unsigned frames{}, genieFrames{}, liveFrames{};
@@ -750,9 +752,29 @@ bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth
             openFlight.revealCommitted = true;
         }
     }
-    *output = openFlight.motion.sample(sampleAt - openFlight.revealDelayMs,
-                                       openFlight.revealBudgetMs - openFlight.revealDelayMs);
+    const float sampled = sampleAt - openFlight.revealDelayMs;
+    const float budget = openFlight.revealBudgetMs - openFlight.revealDelayMs;
+    *output = openFlight.motion.sample(sampled, budget);
     output->openingRevealInMs = remainingGather;
+    if (openFlight.config.cardTilt) {
+        const float interval = (now - openFlight.lastProjectionSample) / 1e6f;
+        if (interval >= 5.f) {
+            openFlight.lastProjectionSample = now;
+            if (interval <= 25.f) {
+                openFlight.projectionIntervalMs =
+                        .60f * openFlight.projectionIntervalMs + .40f * interval;
+            }
+        }
+        if (output->app.alpha > 0.f && output->genie.active &&
+            output->genie.alpha >= output->app.alpha) {
+            const auto next = openFlight.motion.sample(
+                    sampled + openingProjectionLeadMs(openFlight.projectionIntervalMs), budget);
+            // Never predict across the handoff while the live app is still hidden.
+            if (next.genie.active && next.genie.alpha >= next.app.alpha) {
+                output->openingNextWarp = next.genie;
+            }
+        }
+    }
     if (openDiagnosticEnabled() && openFlight.config.cardTilt && output->app.alpha > .08f) {
         const auto at = static_cast<int>((now - openFlight.requested) / 1'000'000);
         if (!openFlight.loggedRevealPose) {

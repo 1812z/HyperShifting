@@ -965,7 +965,8 @@ public:
 
     bool render(void* transaction, uint64_t generation, const void* appSurface,
                 const WindowFrame& appFrame, const GenieWarp& genie, float sourceWidth,
-                float sourceHeight, float screenWidth, float screenHeight) {
+                float sourceHeight, float screenWidth, float screenHeight,
+                const GenieWarp* openingNext) {
         if (!ready_ || !transaction || !appSurface || !genie.active ||
             (genie.opening && !display_.txSetBufferWithRelease)) return false;
         if (lastStartedGen_.load(std::memory_order_acquire) != generation) {
@@ -982,19 +983,23 @@ public:
 
         const int64_t nowNs = genie.opening ? monotonicNanos() : 0;
         const bool handoff = genie.opening && genie.alpha < appFrame.alpha;
-        float projectedBlur = genie.blurPx;
+        const GenieWarp& toRender = genie.opening && openingNext && openingNext->active && !handoff
+                ? *openingNext : genie;
+        float projectedBlur = toRender.blurPx;
         if (genie.opening) {
             std::lock_guard overlayLock(overlayLock_);
             if (!openingDecision_.allowsWarp(generation)) return false;
             projectedBlur = openingProjectionBlur(
-                    genie.blurPx, genie.initialBlurPx, openingFirstGen_ == generation,
+                    toRender.blurPx, toRender.initialBlurPx, openingFirstGen_ == generation,
                     (nowNs - openingFirstNs_) / 1e6f);
 
         }
 
         float cropTop = 0.f;
         float cropH = 1.f;
-        computeCrop(appFrame, genie, sourceWidth, sourceHeight, cropTop, cropH);
+        WindowFrame cropFrame = appFrame;
+        if (genie.opening) cropFrame.width = toRender.botWidth;
+        computeCrop(cropFrame, toRender, sourceWidth, sourceHeight, cropTop, cropH);
 
         uint64_t seq = 0;
         RenderResult res{};
@@ -1013,7 +1018,7 @@ public:
             }
             renderReq_.seq = seq;
             renderReq_.generation = generation;
-            renderReq_.genie = genie;
+            renderReq_.genie = toRender;
             renderReq_.genie.blurPx = projectedBlur;
             renderReq_.cropTop = cropTop;
             renderReq_.cropH = cropH;
@@ -1063,7 +1068,9 @@ public:
             // or stale imagery in this transition.
             hideOverlayLocked(transaction);
             openingDecision_.chooseLive(generation);
-            noteOpenDiag(OpenDiag::GenieLiveFallback, 2);
+            noteOpenDiag(OpenDiag::GenieLiveFallback, 2,
+                         static_cast<int>(std::abs(openingPresentedPose_.botY - genie.botY)
+                                          * 1000.f / screenHeight));
             return false;
         };
         if (!res.ok) {
@@ -2191,10 +2198,12 @@ private:
                 RenderResult res = executeRender(ren);
                 {
                     std::lock_guard lock(stateLock_);
-                    if (renderRes_.fenceFd >= 0) {
-                        close(renderRes_.fenceFd);
+                    // A busy buffer pool must not erase a still usable completed result.
+                    if (!ren.genie.opening || res.ok || !renderRes_.ok ||
+                        renderRes_.generation != ren.generation) {
+                        if (renderRes_.fenceFd >= 0) close(renderRes_.fenceFd);
+                        renderRes_ = std::move(res);
                     }
-                    renderRes_ = std::move(res);
                 }
                 resultCv_.notify_all();
             } else if (runStandalone) {
@@ -2382,9 +2391,9 @@ void chooseLiveOpeningGenie(void* transaction, uint64_t generation) {
 bool renderGenieOverlay(void* transaction, uint64_t generation, const void* appSurface,
                         const WindowFrame& appFrame, const GenieWarp& genie,
                         float sourceWidth, float sourceHeight, float screenWidth,
-                        float screenHeight) {
+                        float screenHeight, const GenieWarp* openingNext) {
     return instance().render(transaction, generation, appSurface, appFrame, genie, sourceWidth,
-                             sourceHeight, screenWidth, screenHeight);
+                             sourceHeight, screenWidth, screenHeight, openingNext);
 }
 
 void clearGenieOverlay(void* transaction, uint64_t generation) {

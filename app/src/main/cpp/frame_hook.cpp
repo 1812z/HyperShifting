@@ -347,7 +347,7 @@ bool applyIslandOpenParams(void* transaction, uint8_t* data, ScopedStockOpeningB
         const bool rendered = renderGenieOverlay(transaction, gate.generation, layer.surface,
                                                  output.app, output.genie, layer.sourceWidth,
                                                  layer.sourceHeight, gate.screenWidth,
-                                                 gate.screenHeight);
+                                                 gate.screenHeight, &output.openingNextWarp);
         if (!activeIslandOpen(&current) || current.generation != gate.generation) {
             clearGenieOverlay(transaction, gate.generation);
             return true;

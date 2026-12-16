@@ -1,4 +1,5 @@
 #include "opening_render_match.h"
+#include "open_motion.h"
 
 #include <cassert>
 #include <cstdio>
@@ -22,6 +23,9 @@ int main() {
     assert(openingHoldLimitMs(85.f) == 0.f);
     assert(openingHoldLimitMs(125.f) == 13.f);
     assert(openingHoldLimitMs(230.f) == 36.f);
+    assert(openingProjectionLeadMs(8.33f) > 12.f);
+    assert(openingProjectionLeadMs(16.67f) == 22.f);
+    assert(openingProjectionLeadMs(2.f) == 8.f);
     const float peak = 24.f;
     const float desired = 8.f;
     assert(openingProjectionBlur(desired, peak, false, 350.f) == peak); // late first capture
@@ -44,10 +48,41 @@ int main() {
     assert(matchesOpeningPose(previous, current, 1200.f, 2600.f, 17.f, false));
     assert(!matchesOpeningPose(previous, current, 1200.f, 2600.f, 17.f, true));
     previous = current;
+    previous.botY -= .17f * 2600.f;
+    assert(matchesOpeningPose(previous, current, 1200.f, 2600.f, 17.f, false));
+    assert(!matchesOpeningPose(previous, current, 1200.f, 2600.f, 17.f, true));
+    previous.botY -= .03f * 2600.f;
+    assert(!matchesOpeningPose(previous, current, 1200.f, 2600.f, 17.f, false));
+    previous = current;
     previous.blurPx = 2.f;
     assert(!matchesOpeningPose(previous, current, 1200.f, 2600.f, 8.f, true));
     previous = current;
     previous.opening = false;
     assert(!matchesOpeningPose(previous, current, 1200.f, 2600.f, 8.f, false));
+    // Replay a frame completed two display ticks after it was queued.
+    OpenMotion motion;
+    OpenMotionConfig cfg{1200.f, 2600.f};
+    cfg.cardTilt = true;
+    motion.begin(cfg, {0.f, 600.f, 90.f});
+    for (float tick : {8.33f, 16.67f}) {
+        for (float budget : {154.f, 424.f}) {
+            unsigned accepted = 0, baseline = 0;
+            for (float now = 2.f * tick; now < .70f * budget; now += tick) {
+                const float enqueued = now - 2.f * tick;
+                const auto target = motion.sample(now, budget).genie;
+                const auto delayed = motion.sample(enqueued, budget).genie;
+                const auto predicted = motion.sample(
+                        enqueued + openingProjectionLeadMs(tick), budget).genie;
+                baseline += matchesOpeningPose(delayed, target, 1200.f, 2600.f, 2.f * tick, false);
+                accepted += matchesOpeningPose(predicted, target, 1200.f, 2600.f, 2.f * tick, false);
+                // The same early frames must not pass the stricter handoff admission.
+                if (predicted.blurPx > 0.f) {
+                    assert(!matchesOpeningPose(predicted, target, 1200.f, 2600.f, 2.f * tick, true));
+                }
+            }
+            assert(accepted >= baseline && accepted >= 2);
+            if (budget == 154.f && tick > 16.f) assert(accepted > baseline);
+        }
+    }
     std::puts("Opening admission sticks to live, bounds holds, and rejects stale/blurred handoffs");
 }
