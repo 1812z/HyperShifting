@@ -303,6 +303,30 @@ bool writeLayer(void* transaction, uint8_t* data, const Layer& layer, const Wind
     return true;
 }
 
+bool applyIslandOpenParams(void* transaction, uint8_t* data) {
+    FlightGate gate;
+    if (!activeIslandOpen(&gate) || gate.appLayerId < 0) return false;
+    Layer layer{};
+    if (!readLayer(gate, data, layer)) return false;
+    if (layer.id == gate.elementLayerId) {
+        // The real SystemUI DynamicIslandContentView now collapses with the
+        // plugin's native expandedToHiddenAnimation; hide Home's duplicate Hero
+        // element surface so it never stretches across or covers our app card.
+        WindowFrame hidden = layer.native;
+        hidden.alpha = 0.f;
+        return writeLayer(transaction, data, layer, hidden, false);
+    }
+    if (layer.id != gate.appLayerId || !layer.matrix) return false;
+    FlightFrame output;
+    if (!sampleIslandOpen(gate.generation, static_cast<uintptr_t>(layer.id), layer.sourceWidth,
+                          layer.sourceHeight, layer.native, &output)) return false;
+    if (output.preserveAppTransform) return false;
+    if (!writeLayer(transaction, data, layer, output.app, false)) return false;
+    setAppBlur(transaction, layer.surface, layer.id, output.blurRadius, gate.generation,
+               output.displayBlurRadius, layer.sourceWidth, layer.sourceHeight);
+    return true;
+}
+
 void applyParams(void* transaction, uint8_t* data) {
     const auto original = reinterpret_cast<ApplyParams>(
             __atomic_load_n(&originalApply, __ATOMIC_ACQUIRE));
@@ -361,6 +385,8 @@ void applyParams(void* transaction, uint8_t* data) {
                 }
             }
         }
+    } else if (transaction && data) {
+        applyIslandOpenParams(transaction, data);
     }
     original(transaction, data);
     applying = false;

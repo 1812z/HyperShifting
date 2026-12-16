@@ -16,6 +16,7 @@ import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.DisplayCutout;
+import android.view.RoundedCorner;
 import android.view.WindowManager;
 import android.view.WindowMetrics;
 
@@ -37,6 +38,9 @@ final class IslandFlightBridge {
     private static final String OVERVIEW = "com.android.systemui.recents.MiuiOverviewProxy";
     private static final String INTERFACE = "com.miui.systemui.shared.recents.IMiuiSystemUiProxy";
     private static final int CLOSE_START = 62;
+    private static final int CONTINUE_OPEN = 69;
+    private static final int OPEN_ANIM_START = 65;
+    private static final int OPEN_ANIM_MAGIC = 0x4F50454E;
     private static final int EXPAND_TRIGGER = 0x00495345;
     private static final int EXPAND_MAGIC = 0x49534C45;
     private static final String ISLAND_CLOSE_FINISHED = "onDynamicPluginCallback_alreadyCloseAppEnd";
@@ -346,6 +350,9 @@ final class IslandFlightBridge {
         if (code == EXPAND_TRIGGER) {
             return handleExpandSignal(chain);
         }
+        if (code == CONTINUE_OPEN || code == OPEN_ANIM_START) {
+            return handleContinueOpen(chain);
+        }
         if (code != CLOSE_START || (flags & IBinder.FLAG_ONEWAY) != 0) {
             return chain.proceed();
         }
@@ -384,6 +391,81 @@ final class IslandFlightBridge {
             Binder.restoreCallingIdentity(identity);
         }
         return result;
+    }
+
+    private Object handleContinueOpen(XposedInterface.Chain chain) throws Throwable {
+        Object result = chain.proceed();
+        try {
+            if (Boolean.TRUE.equals(result) && chain.getThisObject() instanceof Binder proxy
+                    && INTERFACE.equals(proxy.getInterfaceDescriptor())
+                    && chain.getArg(2) instanceof Parcel reply) {
+                Context sysui = (Context) context.get(controller.invoke(proxy));
+                if (sysui != null && isSelectedHome(sysui, Binder.getCallingUid())) {
+                    appendOpenConfig(sysui, reply);
+                }
+            }
+        } catch (Throwable error) {
+            host.log(Log.WARN, "island open configuration unavailable", error);
+        }
+        return result;
+    }
+
+    private boolean appendOpenConfig(Context sysui, Parcel reply) {
+        SharedPreferences prefs = host.preferences();
+        if (prefs == null || !prefs.getBoolean(IslandPrefs.KEY_ENABLED, IslandPrefs.DEFAULT_ENABLED)) {
+            return false;
+        }
+        int mode = prefs.getInt(IslandPrefs.KEY_PROFILE, IslandPrefs.DEFAULT_PROFILE);
+        if (mode != IslandPrefs.PROFILE_TABLE && mode != IslandPrefs.PROFILE_SPRING) return false;
+        float duration = IslandPrefs.readOpenDurationScale(prefs);
+        WindowMetrics metrics = sysui.getSystemService(WindowManager.class).getMaximumWindowMetrics();
+        Rect display = metrics.getBounds();
+        if (display.width() >= display.height() || display.width() < 320) return false;
+        int cornerRadius = Math.round(display.width() * 0.095f);
+        RoundedCorner tl = metrics.getWindowInsets().getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT);
+        if (tl != null && tl.getRadius() > 0) {
+            cornerRadius = tl.getRadius();
+        }
+        float density = sysui.getResources().getDisplayMetrics().density;
+        int holeX = display.centerX();
+        int holeY = Math.round(display.height() * 0.030f);
+        int holeW = Math.round(28f * density);
+        int holeH = Math.round(28f * density);
+        DisplayCutout cutout = metrics.getWindowInsets().getDisplayCutout();
+        if (cutout != null) {
+            Rect hole = cutout.getBoundingRectTop();
+            if (!hole.isEmpty()) {
+                holeX = hole.centerX();
+                holeW = hole.width();
+                holeH = hole.height() <= hole.width() * 1.5f ? hole.height() : hole.width();
+                holeY = hole.height() <= hole.width() * 1.5f ? hole.centerY() : Math.round(hole.top + holeH * 0.5f);
+            }
+        }
+        int flags = prefs.getBoolean(IslandPrefs.KEY_LOGGING, IslandPrefs.DEFAULT_LOGGING) ? 1 : 0;
+        int originalSize = reply.dataSize();
+        try {
+            reply.writeInt(OPEN_ANIM_MAGIC);
+            reply.writeInt(2);
+            reply.writeInt(flags);
+            reply.writeInt(display.width());
+            reply.writeInt(display.height());
+            reply.writeInt(Math.round(duration * 1000f));
+            reply.writeInt(cornerRadius);
+            reply.writeInt(holeX);
+            reply.writeInt(holeY);
+            reply.writeInt(holeW);
+            reply.writeInt(holeH);
+        } catch (Throwable failure) {
+            reply.setDataSize(originalSize);
+            reply.setDataPosition(originalSize);
+            throw failure;
+        }
+        if ((flags & 1) != 0) {
+            host.log(Log.INFO, "Home open target " + display.width() + "x" + display.height()
+                    + " scale=" + duration + " corner=" + cornerRadius
+                    + " hole=" + holeX + "," + holeY + " " + holeW + "x" + holeH, null);
+        }
+        return true;
     }
 
     private Boolean handleExpandSignal(XposedInterface.Chain chain) {

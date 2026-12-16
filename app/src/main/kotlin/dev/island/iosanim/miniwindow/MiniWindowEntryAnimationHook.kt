@@ -1,12 +1,14 @@
 package dev.island.iosanim.miniwindow
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.SurfaceControl
+import dev.island.iosanim.anim.RateCurve
 import dev.island.iosanim.config.IslandPrefs
 import dev.island.iosanim.hooks.SystemUiIslandRuntime
 import io.github.libxposed.api.XposedInterface
@@ -70,6 +72,7 @@ internal class MiniWindowEntryAnimationHook private constructor(
     private val flights = WeakHashMap<Any, Flight>()
     private val deferredCloses = WeakHashMap<Any, DeferredClose>()
     private val replayingClose = ThreadLocal<Boolean>()
+    private val genieOverlay = MiniWindowGenieOverlay(host)
     private var gestures: MiniWindowReleaseVelocity? = null
     private val blurApi = runCatching { BlurApi(controller, animator) }.onFailure {
         host.log(Log.WARN, "Mini-window content blur is unavailable", it)
@@ -144,16 +147,19 @@ internal class MiniWindowEntryAnimationHook private constructor(
             setTrack(tuned, appBlurClock, clock)
             val nativeAlpha = IslandPrefs.nativeAlpha(preferences)
             if (!nativeAlpha) setTrack(tuned, appAlpha.property, clock)
-            Prepared(owner, tuned, target, destinationAlpha, nativeAlpha, duration)
+            val cardTilt = preferences.getBoolean(IslandPrefs.KEY_CARD_TILT, IslandPrefs.DEFAULT_CARD_TILT)
+            val rateCurve = RateCurve.fromPreferences(preferences)
+            Prepared(owner, tuned, target, destinationAlpha, nativeAlpha, duration, cardTilt, rateCurve)
         }.onFailure { host.log(Log.WARN, "Could not configure mini-window return", it) }.getOrNull()
             ?: return chain.proceed()
 
-        val (owner, tuned, target, targetAlpha, nativeAlpha, duration) = prepared
+        val (owner, tuned, target, targetAlpha, nativeAlpha, duration, cardTilt, rateCurve) = prepared
         val shot = synchronized(flights) {
             if (owner !in flights && flights.size >= MAX_FLIGHTS) return@synchronized null
             flights.remove(owner)?.stop()
             val velocity = gestures?.consume(freeformTask.get(owner)) ?: MiniWindowEntryMotion.Velocity.REST
-            Flight(owner, target, targetAlpha, nativeAlpha, IslandPrefs.readInitialBlur(preferences), duration, velocity).also {
+            Flight(owner, target, targetAlpha, nativeAlpha, IslandPrefs.readInitialBlur(preferences),
+                duration, velocity, cardTilt, rateCurve).also {
                 flights[owner] = it
                 handler.postDelayed(it, IDLE_TIMEOUT_MS)
             }
@@ -211,26 +217,48 @@ internal class MiniWindowEntryAnimationHook private constructor(
                 flight.startAlpha = appAlpha.initial(updates, window).coerceIn(0f, 1f)
             }
             if (start.valid) {
-                val frame = MiniWindowEntryMotion.frame(start, flight.target, phase, flight.duration, flight.velocity)
+                val ctx = blurApi?.readContext(owner)
+                val screenWidth = ctx?.resources?.displayMetrics?.widthPixels?.toFloat() ?: start.width.coerceAtLeast(1080f)
+                val suction = MiniWindowEntryMotion.suctionFrame(
+                    start, flight.target, phase, screenWidth, flight.duration,
+                    flight.velocity, flight.cardTilt, flight.rateCurve,
+                )
+                val frame = suction.frame
                 centerX.field.setFloat(window, frame.x)
                 centerY.field.setFloat(window, frame.y)
                 width.field.setFloat(window, frame.width)
                 height.field.setFloat(window, frame.height)
                 radius.field.setFloat(window, frame.radius)
-                val appear = MiniWindowEntryMotion.islandOpacity(phase)
-                islandAlpha.field.setFloat(window, appear * flight.targetAlpha)
-                shadowAlpha.field.setFloat(window, minOf(shadowAlpha.field.getFloat(window), appear))
-                val opacity = MiniWindowEntryMotion.appOpacity(phase)
-                val alpha = if (flight.nativeAlpha) minOf(appAlpha.field.getFloat(window), opacity)
-                    else flight.startAlpha * opacity
-                appAlpha.field.setFloat(window, alpha)
-            }
-            val blur = blurApi
-            if (blur != null && flight.intensity > 0 && !flight.blurFailed) {
-                runCatching { blur.update(owner, flight, phase) }.onFailure {
-                    flight.blurFailed = true
+                islandAlpha.field.setFloat(window, suction.islandAlpha * flight.targetAlpha)
+                shadowAlpha.field.setFloat(window, minOf(shadowAlpha.field.getFloat(window), suction.islandAlpha))
+
+                if (flight.cardTilt && !flight.captureAttempted) {
+                    flight.captureAttempted = true
+                    val leash = blurApi?.resolveLeash(owner)?.first
+                    if (leash != null) {
+                        flight.capturedBitmap = genieOverlay.captureLeash(leash)
+                    }
+                }
+                val bmp = flight.capturedBitmap
+                val usingGenie = ctx != null && bmp != null && suction.genie.active && suction.genie.alpha > 0f
+                if (usingGenie) {
+                    appAlpha.field.setFloat(window, 0f)
                     flight.clearBlur()
-                    host.log(Log.WARN, "Mini-window self-blur stopped", it)
+                    val blurPx = if (flight.intensity > 0) ((1f - phase.coerceIn(0f, 1f)) * 12f * (flight.intensity / 100f)) else 0f
+                    genieOverlay.showFrame(ctx!!, bmp!!, suction.genie, blurPx)
+                } else {
+                    if (bmp != null) genieOverlay.hide()
+                    val alpha = if (flight.nativeAlpha) minOf(appAlpha.field.getFloat(window), suction.appAlpha)
+                        else flight.startAlpha * suction.appAlpha
+                    appAlpha.field.setFloat(window, alpha)
+                    val blur = blurApi
+                    if (blur != null && flight.intensity > 0 && !flight.blurFailed) {
+                        runCatching { blur.update(owner, flight, phase) }.onFailure {
+                            flight.blurFailed = true
+                            flight.clearBlur()
+                            host.log(Log.WARN, "Mini-window self-blur stopped", it)
+                        }
+                    }
                 }
             }
             return owner.takeIf {
@@ -301,6 +329,7 @@ internal class MiniWindowEntryAnimationHook private constructor(
     private data class Prepared(
         val owner: Any, val config: Any, val target: MiniWindowEntryMotion.Frame,
         val targetAlpha: Float, val nativeAlpha: Boolean, val duration: Float,
+        val cardTilt: Boolean, val rateCurve: RateCurve,
     )
 
     private inner class DeferredClose(owner: Any, val args: Array<Any?>) : Runnable {
@@ -316,7 +345,8 @@ internal class MiniWindowEntryAnimationHook private constructor(
 
     private inner class Flight(
         owner: Any, val target: MiniWindowEntryMotion.Frame, val targetAlpha: Float,
-        val nativeAlpha: Boolean, val intensity: Int, val duration: Float, val velocity: MiniWindowEntryMotion.Velocity,
+        val nativeAlpha: Boolean, val intensity: Int, val duration: Float,
+        val velocity: MiniWindowEntryMotion.Velocity, val cardTilt: Boolean, val rateCurve: RateCurve,
     ) : Runnable {
         private val owner = WeakReference(owner)
         var start: MiniWindowEntryMotion.Frame? = null
@@ -325,6 +355,8 @@ internal class MiniWindowEntryAnimationHook private constructor(
         var leash: WeakReference<SurfaceControl>? = null
         var radius = 0
         var blurFailed = false
+        var captureAttempted = false
+        var capturedBitmap: Bitmap? = null
 
         fun clearBlur() {
             val surface = leash?.get()
@@ -339,6 +371,10 @@ internal class MiniWindowEntryAnimationHook private constructor(
         fun stop() {
             handler.removeCallbacks(this)
             clearBlur()
+            if (capturedBitmap != null) {
+                capturedBitmap = null
+                genieOverlay.hide()
+            }
         }
 
         override fun run() = synchronized(flights) {
@@ -376,25 +412,36 @@ internal class MiniWindowEntryAnimationHook private constructor(
             "setUseParentSelfBlurExc", SurfaceControl::class.java, Boolean::class.javaPrimitiveType, Array<String>::class.java,
         )
 
-        fun update(owner: Any, flight: Flight, progress: Float) {
-            val leash: SurfaceControl?
+        fun readContext(owner: Any): Context? = runCatching { context.get(owner) as? Context }.getOrNull()
+
+        fun resolveLeash(owner: Any): Pair<SurfaceControl, Float>? {
             val width = animatedWidth.getFloat(animator.get(owner))
+            val leash: SurfaceControl?
             val scale: Float
             if (takeOver.getBoolean(owner)) {
-                if (released.getBoolean(owner)) {
-                    flight.clearBlur()
-                    return
-                }
-                val info = task.get(owner) ?: return
+                if (released.getBoolean(owner)) return null
+                val info = task.get(owner) ?: return null
                 leash = getLeash.invoke(info) as? SurfaceControl
                 scale = width / (getBounds.invoke(info) as Rect).width()
             } else {
-                val remote = runner.get(owner) ?: return
-                val target = remoteTarget.get(remote) ?: return
+                val remote = runner.get(owner) ?: return null
+                val target = remoteTarget.get(remote) ?: return null
                 leash = remoteLeash.get(target) as? SurfaceControl
                 scale = width / (remoteBounds.get(remote) as Rect).width() * remoteScale.getFloat(remote)
             }
-            if (leash?.isValid != true || !scale.isFinite() || scale <= 0f) return
+            if (leash?.isValid != true || !scale.isFinite() || scale <= 0f) return null
+            return leash to scale
+        }
+
+        fun update(owner: Any, flight: Flight, progress: Float) {
+            val resolved = resolveLeash(owner)
+            if (resolved == null) {
+                if (takeOver.getBoolean(owner) && released.getBoolean(owner)) {
+                    flight.clearBlur()
+                }
+                return
+            }
+            val (leash, scale) = resolved
             val screenWidth = (context.get(owner) as Context).resources.displayMetrics.widthPixels
             // Clear the effect before handoff even if stock opacity has already reached zero.
             val radius = MiniWindowEntryMotion.blurRadius(progress, flight.intensity, screenWidth, scale)

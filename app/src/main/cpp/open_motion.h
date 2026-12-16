@@ -1,0 +1,46 @@
+#pragma once
+
+#include "flight.h"
+
+namespace island {
+
+struct OpenMotionConfig {
+    float screenWidth{}, screenHeight{};
+    float timeScale{1.f};
+    float initialBlur{1.f};
+    float screenCornerRadius{};
+    float holeX{}, holeY{}, holeWidth{}, holeHeight{};
+};
+
+// Where the island sits when the app starts to open. The card emerges from
+// behind the island near islandTop, launches downward into a floating rounded
+// card below the pill, then expands to fill the screen.
+struct OpenAnchor {
+    float islandBottom{};
+    float centerX{};
+    float islandTop{};
+};
+
+// iOS "island -> app" expansion, matched to 27297645483-1-192.mp4 f390-f402
+// (30 fps, 590x1280) and slow-motion f1561-f1578:
+//
+//   duration ~380 ms (reaches ~98% by 300 ms, settles cleanly before Home ends)
+//   width    28% -> 100% of screen width, fast ease-out, no overshoot
+//   aspect   1.28x at t=0 (stubby capsule behind pill) -> screen aspect by ~68 ms
+//   centerY  launches faster than width (pY = pW^0.44), so the card detaches
+//            below the pill (~9% top margin at ~100 ms) before rising to y=0
+//   content  full-width uniform scale (no horizontal zoom crop), top-aligned
+//   radius   plump iOS corners (~9.2% screen width) tapering smoothly to 0
+//   blur     strong Gaussian blur at emergence, sharpening cleanly to 0 by ~250 ms
+class OpenMotion {
+public:
+    void begin(const OpenMotionConfig& config, const OpenAnchor& anchor);
+    FlightFrame sample(float elapsedMs) const;
+    float durationMs() const;
+
+private:
+    OpenMotionConfig config_{};
+    OpenAnchor anchor_{};
+};
+
+}  // namespace island

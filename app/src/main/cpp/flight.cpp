@@ -21,6 +21,7 @@
 #include "frame_hook.h"
 #include "launcher_gate.h"
 #include "motion.h"
+#include "open_motion.h"
 
 namespace island {
 namespace {
@@ -91,6 +92,88 @@ std::atomic<bool> active{false};
 std::mutex stateLock;
 Flight flight;
 uint64_t sequence{};
+
+// iOS-style "island -> app" expansion. It is a separate state machine from
+// the app->island flight: the launcher's MiuiSystemUiProxy onDynamicOpenAnimStart
+// (transaction 65) starts it while the app window is at its island-sized
+// start frame, and the same SurfaceParams applier applies it.
+struct OpenFlight {
+    FlightGate gate;
+    OpenMotionConfig config;
+    OpenMotion motion;
+    int64_t requested{};
+    int64_t started{};
+    unsigned frames{};
+    bool log{};
+};
+std::atomic<bool> openActive{false};
+OpenFlight openFlight;
+
+struct OpenReply {
+    int32_t magic, version, flags, screenWidth, screenHeight, timeScale;
+};
+static_assert(sizeof(OpenReply) == 24);
+struct OpenReplyV2 {
+    int32_t magic, version, flags, screenWidth, screenHeight, timeScale;
+    int32_t cornerRadius, holeX, holeY, holeWidth, holeHeight;
+};
+static_assert(sizeof(OpenReplyV2) == 44);
+constexpr int32_t kOpenMagic = 0x4F50454E;
+constexpr int32_t kOpenFlagLog = 1 << 0;
+
+bool readOpenConfig(const AParcel* parcel, OpenMotionConfig& config, bool& log) {
+    if (!parcel) return false;
+    const int32_t size = AParcel_getDataSize(parcel);
+    if (size % 4 != 0) return false;
+    constexpr int32_t lenV2 = sizeof(OpenReplyV2);
+    if (size >= lenV2 + 4) {
+        OpenReplyV2 r{};
+        if (AParcel_marshal(parcel, reinterpret_cast<uint8_t*>(&r), size - lenV2, lenV2) == STATUS_OK &&
+            r.magic == kOpenMagic && r.version == 2 && !(r.flags & ~kOpenFlagLog) &&
+            r.screenWidth >= 320 && r.screenWidth < r.screenHeight && r.screenHeight <= 16384 &&
+            r.timeScale >= 500 && r.timeScale <= 2000) {
+            config.screenWidth = r.screenWidth;
+            config.screenHeight = r.screenHeight;
+            config.timeScale = r.timeScale / 1000.f;
+            if (r.cornerRadius > 0 && r.cornerRadius <= r.screenWidth / 2) {
+                config.screenCornerRadius = static_cast<float>(r.cornerRadius);
+            }
+            if (r.holeX > 0 && r.holeX < r.screenWidth && r.holeY > 0 && r.holeY < r.screenHeight / 4 &&
+                r.holeWidth > 0 && r.holeHeight > 0) {
+                config.holeX = static_cast<float>(r.holeX);
+                config.holeY = static_cast<float>(r.holeY);
+                config.holeWidth = static_cast<float>(r.holeWidth);
+                config.holeHeight = static_cast<float>(r.holeHeight);
+            }
+            log = (r.flags & kOpenFlagLog) != 0;
+            return true;
+        }
+    }
+    constexpr int32_t length = sizeof(OpenReply);
+    if (size < length + 4) return false;
+    OpenReply r{};
+    if (AParcel_marshal(parcel, reinterpret_cast<uint8_t*>(&r), size - length, length) != STATUS_OK ||
+        r.magic != kOpenMagic || r.version != 1 || (r.flags & ~kOpenFlagLog) ||
+        r.screenWidth < 320 || r.screenWidth >= r.screenHeight || r.screenHeight > 16384 ||
+        r.timeScale < 500 || r.timeScale > 2000) {
+        return false;
+    }
+    config.screenWidth = r.screenWidth;
+    config.screenHeight = r.screenHeight;
+    config.timeScale = r.timeScale / 1000.f;
+    log = (r.flags & kOpenFlagLog) != 0;
+    return true;
+}
+
+void finishOpenLocked() {
+    const uint64_t gen = openFlight.gate.generation;
+    openActive.store(false, std::memory_order_release);
+    openFlight = {};
+    if (gen) {
+        clearAppBlur(gen);
+        clearFlightElementSurface(gen);
+    }
+}
 
 void applySampleInts(const int32_t* samples, MotionConfig& config) {
     bool custom = false;
@@ -407,6 +490,7 @@ bool startIslandFlight(const AParcel* reply, const LauncherElement& element,
     {
         std::lock_guard lock(stateLock);
         finish("replaced", release);
+        finishOpenLocked();
         flight = {};
         if (!readConfig(reply, flight.config, flight.log)) return true;
         if (element.appLayerId < 0 || element.appLayerId == element.layerId) {
@@ -454,6 +538,102 @@ void endIslandFlight() {
     }
 }
 
+bool startIslandOpen(const AParcel* reply, const LauncherElement& element) {
+    OpenMotionConfig config{};
+    bool log = false;
+    if (!readOpenConfig(reply, config, log)) return false;
+    if (element.appLayerId < 0) return false;
+    {
+        std::lock_guard lock(stateLock);
+        finishOpenLocked();
+        openFlight.config = config;
+        openFlight.gate = {++sequence, element.layerId, element.appLayerId,
+                           config.screenWidth, config.screenHeight, false, false, log};
+        openFlight.requested = monotonicNanos();
+        openFlight.log = log;
+        openActive.store(true, std::memory_order_release);
+        if (log) {
+            __android_log_print(ANDROID_LOG_INFO, "IslandAnim",
+                                "Home open app=%d element=%d screen=%.0fx%.0f scale=%.2f",
+                                element.appLayerId, element.layerId, config.screenWidth,
+                                config.screenHeight, config.timeScale);
+        }
+    }
+    return true;
+}
+
+bool activeIslandOpen(FlightGate* gate) {
+    if (!openActive.load(std::memory_order_acquire)) return false;
+    std::lock_guard lock(stateLock);
+    if (!openActive.load(std::memory_order_relaxed)) return false;
+    if (monotonicNanos() - openFlight.requested > 2'000'000'000LL) {
+        finishOpenLocked();
+        return false;
+    }
+    *gate = openFlight.gate;
+    return true;
+}
+
+bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth,
+                      float sourceHeight, const WindowFrame& original, FlightFrame* output) {
+    std::lock_guard lock(stateLock);
+    if (!openActive.load(std::memory_order_acquire) || generation != openFlight.gate.generation ||
+        windowId > INT32_MAX || static_cast<int32_t>(windowId) != openFlight.gate.appLayerId ||
+        sourceWidth != openFlight.gate.screenWidth || sourceHeight != openFlight.gate.screenHeight) {
+        return false;
+    }
+    const int64_t now = monotonicNanos();
+    if (!openFlight.started) {
+        if (!(original.width > 0.f) || !(original.height > 0.f) || original.width > sourceWidth) {
+            return false;
+        }
+        // The launcher starts the app window at the island's bottom edge, so
+        // the first native frame tells where the island sits.
+        OpenAnchor anchor{};
+        anchor.centerX = sourceWidth * .5f;
+        const float nativeCenter = original.left + original.width * .5f;
+        if (std::abs(nativeCenter - anchor.centerX) < sourceWidth * .1f) anchor.centerX = nativeCenter;
+        if (original.top >= sourceHeight * .04f && original.top <= sourceHeight * .30f &&
+            original.width < sourceWidth * .97f) {
+            anchor.islandBottom = original.top;
+        } else {
+            anchor.islandBottom = sourceHeight * .162f;
+        }
+        anchor.islandTop = sourceHeight * .020f;
+        openFlight.motion.begin(openFlight.config, anchor);
+        openFlight.started = now;
+        if (openFlight.log) {
+            __android_log_print(ANDROID_LOG_INFO, "IslandAnim",
+                                "Home open motion layer=%d native=%.0f,%.0f %.0fx%.0f r=%.0f a=%.2f "
+                                "anchor=%.0f,%.0f duration=%.1fms",
+                                static_cast<int32_t>(windowId), original.left, original.top,
+                                original.width, original.height, original.radius, original.alpha,
+                                anchor.centerX, anchor.islandBottom, openFlight.motion.durationMs());
+        }
+    }
+    if (now - openFlight.started > 1'500'000'000LL) {
+        finishOpenLocked();
+        return false;
+    }
+    ++openFlight.frames;
+    *output = openFlight.motion.sample((now - openFlight.started) / 1e6f);
+    if (openFlight.log && openFlight.frames <= 60) {
+        __android_log_print(ANDROID_LOG_INFO, "IslandAnim",
+                            "Home open frame #%u t=%.1f native=%.0f,%.0f %.0fx%.0f a=%.2f -> "
+                            "card=%.0f,%.0f %.0fx%.0f r=%.0f scale=%.3f",
+                            openFlight.frames, (now - openFlight.started) / 1e6f, original.left,
+                            original.top, original.width, original.height, original.alpha,
+                            output->app.left, output->app.top, output->app.width, output->app.height,
+                            output->app.radius, output->app.contentWidth / sourceWidth);
+    }
+    return true;
+}
+
+void endIslandOpen() {
+    std::lock_guard lock(stateLock);
+    if (openActive.load(std::memory_order_acquire)) finishOpenLocked();
+}
+
 void onLayerRemoved(uint64_t generation, int32_t layerId) {
     DeferredRelease release;
     bool wakeStandalone = false;
@@ -481,6 +661,9 @@ void onLayerRemoved(uint64_t generation, int32_t layerId) {
             }
         } else if (flight.gate.generation == generation && flight.gate.elementLayerId == layerId) {
             clearFlightElementSurface(generation);
+        }
+        if (openFlight.gate.generation == generation && openFlight.gate.appLayerId == layerId) {
+            finishOpenLocked();
         }
     }
     if (wakeStandalone) {

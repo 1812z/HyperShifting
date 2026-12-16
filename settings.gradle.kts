@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "HyperOSIslandAnim"
+rootProject.name = "HyperShifting"
 include(":app")

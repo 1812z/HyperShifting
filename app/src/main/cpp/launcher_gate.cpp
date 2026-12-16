@@ -74,6 +74,7 @@ std::atomic<bool> enabled{false};
 std::mutex gateLock;
 LauncherSelection selection;
 uint64_t latestRequest{};
+std::atomic<int64_t> lastContinueOpenNs{};
 
 bool observeTarget(const void* target) {
     const bool element = imports.isElement(target);
@@ -112,7 +113,9 @@ binder_status_t observeTransaction(AIBinder* binder, transaction_code_t code, AP
     if (code == kCloseStart || code == kOpenStart || code == kFinish || code == kOpenEnd) {
         identity = readRequest(in ? *in : nullptr);
     }
+    if (code == kContinueOpen) lastContinueOpenNs.store(monotonicNanos(), std::memory_order_release);
     LauncherElement element;
+    LauncherElement openElement;
     uint64_t request{};
     {
         std::lock_guard<std::mutex> lock(gateLock);
@@ -120,6 +123,7 @@ binder_status_t observeTransaction(AIBinder* binder, transaction_code_t code, AP
             request = ++latestRequest;
             endIslandFlight();
         }
+        if (code == kOpenStart) openElement = selection.opening.ids;
     }
     // Do not hold our lock across a synchronous call into SystemUI. An older
     // reply may arrive after an interrupt, an open, or a second close.
@@ -143,6 +147,10 @@ binder_status_t observeTransaction(AIBinder* binder, transaction_code_t code, AP
                     shouldFallback = !startIslandFlight(*out, element, binder, pkg, pkgLen);
                 } else {
                     selection.opening.confirmed = true;
+                    const int64_t continued = lastContinueOpenNs.exchange(0, std::memory_order_acq_rel);
+                    if (continued != 0 && monotonicNanos() - continued <= 2'000'000'000LL) {
+                        startIslandOpen(*out, openElement);
+                    }
                 }
             }
         }
@@ -150,6 +158,7 @@ binder_status_t observeTransaction(AIBinder* binder, transaction_code_t code, AP
             sendIslandExpandSignal(binder, pkg, pkgLen, 1);
         }
     }
+    if (code == kOpenEnd) endIslandOpen();
     return result;
 }
 

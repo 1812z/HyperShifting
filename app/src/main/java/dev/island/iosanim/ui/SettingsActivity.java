@@ -94,6 +94,8 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
                 IslandPrefs.DEFAULT_SINGLE_APPEAR_DURATION_SCALE, 0.5f, 2.0f, 0.05f, "×");
         addSlider("融球动效时长", IslandPrefs.KEY_SPLIT_DURATION_SCALE,
                 IslandPrefs.DEFAULT_SPLIT_DURATION_SCALE, 0.5f, 2.0f, 0.05f, "×");
+        addSlider(getString(R.string.open_duration_scale), IslandPrefs.KEY_OPEN_DURATION_SCALE,
+                IslandPrefs.DEFAULT_OPEN_DURATION_SCALE, 0.5f, 2.0f, 0.05f, "×");
         addSlider(getString(R.string.seed_position_percent), IslandPrefs.KEY_SEED_POSITION_PERCENT,
                 IslandPrefs.DEFAULT_SEED_POSITION_PERCENT, IslandPrefs.MIN_SEED_POSITION_PERCENT,
                 IslandPrefs.MAX_SEED_POSITION_PERCENT, 5f, "%");

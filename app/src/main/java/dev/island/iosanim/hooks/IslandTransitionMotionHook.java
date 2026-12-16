@@ -69,6 +69,8 @@ final class IslandTransitionMotionHook {
     private PendingSingleAppear pendingSingle;
     private PendingSplitImpact pendingSplitImpact;
     private SplitLeadIn splitLeadIn;
+    private WeakReference<View> lastExpandedHiddenView = new WeakReference<>(null);
+    private long lastExpandedHiddenAtMs;
     private long lastWindowTouchMs;
     private long splitArmedUntilMs;
     private volatile boolean loggedFirstDraw;
@@ -120,6 +122,12 @@ final class IslandTransitionMotionHook {
                     installed.add(host.api().hook(resolved.splitApi.updateSmallIsland)
                             .setId("island_small_content_frame")
                             .intercept(resolved.splitApi::onContentUpdate));
+                }
+                if (resolved.mUpdateAppExpandedStateWhenAnimStart != null
+                        && resolved.mExpandedToHiddenAnimation != null) {
+                    installed.add(host.api().hook(resolved.mUpdateAppExpandedStateWhenAnimStart)
+                            .setId("island_expanded_hidden_anim")
+                            .intercept(this::onUpdateAppExpandedStateWhenAnimStart));
                 }
             } catch (Throwable error) {
                 for (XposedInterface.HookHandle handle : installed) {
@@ -323,8 +331,36 @@ final class IslandTransitionMotionHook {
 
     private Object onWindowEvent(XposedInterface.Chain chain, PluginSymbols sym, Method getView,
             Method getApps) throws Throwable {
-        boolean position = "request_close_position".equals(chain.getArg(0));
+        String eventName = chain.getArg(0) instanceof String s ? s : null;
         boolean freeform = Boolean.TRUE.equals(chain.getArg(1));
+        boolean interrupted = Boolean.TRUE.equals(chain.getArg(2));
+        if ("request_open_position".equals(eventName)) {
+            Object result = chain.proceed();
+            if (!freeform && !interrupted && isFeatureEnabled()
+                    && Looper.getMainLooper().isCurrentThread()
+                    && sym.mExpandedToHiddenAnimation != null) {
+                try {
+                    if (getView.invoke(chain.getThisObject()) instanceof View windowView) {
+                        latestWindow = new WeakReference<>(windowView);
+                        Object expanded = sym.mGetCurrentExpandedState.invoke(windowView);
+                        if (expanded instanceof View view
+                                && sym.mExpandedToHiddenAnimation.getParameterTypes()[0].isInstance(view)) {
+                            Object delegate = sym.mGetAnimatorDelegate.invoke(view);
+                            if (delegate != null) {
+                                lastExpandedHiddenView = new WeakReference<>(view);
+                                lastExpandedHiddenAtMs = SystemClock.uptimeMillis();
+                                sym.mExpandedToHiddenAnimation.invoke(delegate, view, false);
+                                host.log(Log.INFO, "Island expand: immediate expandedToHiddenAnimation on tap", null);
+                            }
+                        }
+                    }
+                } catch (Throwable error) {
+                    host.log(Log.WARN, "Immediate expanded-hidden animation failed", error);
+                }
+            }
+            return result;
+        }
+        boolean position = "request_close_position".equals(eventName);
         boolean miniWindowPosition = position && freeform && miniWindowEnabled() && isFeatureEnabled();
         if ((!position && !"close_app_start".equals(chain.getArg(0)))
                 || (freeform && !miniWindowPosition)
@@ -456,6 +492,37 @@ final class IslandTransitionMotionHook {
                     }
                 }
             }
+        }
+        return chain.proceed();
+    }
+
+    /**
+     * The plugin calls updateAppExpandedStateWhenAnimStart at app_open_anim_start,
+     * which normally hides the expanded island instantly (expandedToHiddenNoAnim).
+     * Play the plugin's own ExpandedToHidden animation instead.
+     */
+    private Object onUpdateAppExpandedStateWhenAnimStart(XposedInterface.Chain chain)
+            throws Throwable {
+        PluginSymbols sym = symbols;
+        if (sym == null || !isFeatureEnabled() || !Looper.getMainLooper().isCurrentThread()
+                || !(chain.getArg(0) instanceof View view)) {
+            return chain.proceed();
+        }
+        if (view == lastExpandedHiddenView.get()
+                && SystemClock.uptimeMillis() - lastExpandedHiddenAtMs < 600L) {
+            return null;
+        }
+        try {
+            Object delegate = sym.mGetAnimatorDelegate.invoke(view);
+            if (delegate != null) {
+                lastExpandedHiddenView = new WeakReference<>(view);
+                lastExpandedHiddenAtMs = SystemClock.uptimeMillis();
+                sym.mExpandedToHiddenAnimation.invoke(delegate, view, false);
+                host.log(Log.INFO, "Island expand: system expandedToHiddenAnimation", null);
+                return null;
+            }
+        } catch (Throwable error) {
+            host.log(Log.WARN, "Island expanded-hidden animation failed", error);
         }
         return chain.proceed();
     }
@@ -1734,6 +1801,7 @@ final class IslandTransitionMotionHook {
         final Method mGetSpace, mGetCurrentExpandedState;
         final Method mGetCurrentBigIslandState, mGetCurrentSmallIslandState, mGetSmallIslandRect;
         final Method mRequestHasIsland, mCalculateCollapse;
+        final Method mUpdateAppExpandedStateWhenAnimStart, mExpandedToHiddenAnimation;
 
         PluginSymbols(ClassLoader loader) throws Exception {
             Class<?> executorCls = Class.forName(EXECUTOR_CLASS, false, loader);
@@ -1779,6 +1847,19 @@ final class IslandTransitionMotionHook {
             mGetSpace = accessibleMethod(baseContentCls, "getSpace");
             mGetCurrentExpandedState = accessibleMethod(windowViewCls, "getCurrentExpandedState");
             mGetSmallIslandRect = accessibleMethod(baseContentCls, "getSmallIslandRect", int.class);
+            Class<?> contentViewCls = Class.forName(
+                    PKG_DYNAMIC_ISLAND + "window.content.DynamicIslandContentView", false, loader);
+            Class<?> animControllerCls =
+                    Class.forName(PKG_DYNAMIC_ISLAND + "anim.DynamicIslandAnimationController",
+                            false, loader);
+            mUpdateAppExpandedStateWhenAnimStart = optionalMethod(animControllerCls,
+                    "updateAppExpandedStateWhenAnimStart", contentViewCls);
+            // expandedToTempHiddenAnimation targets getCutoutAnimState() (camera cutout center),
+            // whereas expandedToHiddenAnimation targets createHiddenProperties() (small-island slot).
+            Method tempHidden = optionalMethod(delegateCls,
+                    "expandedToTempHiddenAnimation", contentViewCls, boolean.class);
+            mExpandedToHiddenAnimation = tempHidden != null ? tempHidden : optionalMethod(
+                    delegateCls, "expandedToHiddenAnimation", contentViewCls, boolean.class);
         }
 
         private static Method findExecuteMethod(Class<?> executorCls, Class<?> animStateCls,

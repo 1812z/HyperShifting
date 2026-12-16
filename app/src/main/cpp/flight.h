@@ -74,4 +74,13 @@ bool previewFlight(uint64_t generation, FlightFrame* output);
 bool stepStandaloneGenie(uint64_t generation, WindowFrame* app, GenieWarp* genie,
                          float* sourceWidth, float* sourceHeight, bool* appDetached);
 
+// The reverse (island -> app) flight: started from the launcher's
+// MiuiSystemUiProxy onDynamicOpenAnimStart reply, before the app window
+// starts growing out of the island.
+bool startIslandOpen(const AParcel* reply, const LauncherElement& element);
+bool activeIslandOpen(FlightGate* gate);
+bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth,
+                      float sourceHeight, const WindowFrame& original, FlightFrame* output);
+void endIslandOpen();
+
 }  // namespace island

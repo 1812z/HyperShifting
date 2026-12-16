@@ -77,4 +77,29 @@ class MiniWindowEntryMotionTest {
         assertEquals(0, motion.blurRadius(.5f, 0, 1080, .5f))
         assertEquals(0, motion.blurRadius(.5f, 100, 1080, Float.NaN))
     }
+
+    @Test
+    fun suctionFrameSqueezesIntoCapsuleWithoutOvershootingTopAndTapersGenie() {
+        val start = MiniWindowEntryMotion.Frame(280f, 920f, 720f, 1152f, 48f)
+        val hole = MiniWindowEntryMotion.Frame(610f, 82f, 440f, 106f, 53f)
+        val holeTop = hole.y - hole.height * .90f * .5f
+        var sawTapering = false
+        for (i in 1..20) {
+            val phase = i / 20f
+            val res = MiniWindowEntryMotion.suctionFrame(
+                start, hole, phase, 1220f, 333f, MiniWindowEntryMotion.Velocity(400f, -4000f),
+                cardTilt = true,
+            )
+            assertTrue(res.genie.topY >= holeTop - .5f)
+            if (phase in .2f..(.65f)) {
+                assertTrue(res.genie.active)
+                assertTrue(res.genie.topWidth < res.genie.botWidth)
+                sawTapering = true
+            }
+        }
+        assertTrue(sawTapering)
+
+        val noTilt = MiniWindowEntryMotion.suctionFrame(start, hole, .4f, 1220f, cardTilt = false)
+        assertTrue(!noTilt.genie.active)
+    }
 }

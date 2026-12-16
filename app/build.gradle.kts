@@ -16,6 +16,12 @@ fun signingProperty(name: String): String? =
 val hasLocalSigningConfig = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
     .all { signingProperty(it) != null }
 
+// 内部版本号（versionCode）取当前 Git 提交数，随提交历史自动增长。
+val gitCommitCount: Int = providers.exec {
+    commandLine("git", "rev-list", "--count", "HEAD")
+    workingDir = rootProject.projectDir
+}.standardOutput.asText.get().trim().toInt()
+
 android {
     namespace = "dev.island.iosanim"
     compileSdk = 37
@@ -31,7 +37,7 @@ android {
         applicationId = "dev.island.iosanim"
         minSdk = 35
         targetSdk = 37
-        versionCode = 14
+        versionCode = gitCommitCount
         versionName = "0.3.11"
         ndk {
             abiFilters += "arm64-v8a"
