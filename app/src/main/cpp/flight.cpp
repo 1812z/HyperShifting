@@ -103,8 +103,10 @@ struct OpenFlight {
     OpenMotion motion;
     int64_t requested{};
     int64_t started{};
+    int64_t firstSample{}, lastSample{}, maxInterval{};
+    float lastNativeWidth{}, lastCustomWidth{};
     float revealBudgetMs{};
-    unsigned frames{};
+    unsigned frames{}, genieFrames{}, liveFrames{};
     bool log{};
 };
 std::atomic<bool> openActive{false};
@@ -125,6 +127,11 @@ struct OpenReplyV3 {
     uint32_t startNsLo, startNsHi;
 };
 static_assert(sizeof(OpenReplyV3) == 52);
+struct OpenReplyV4 {
+    OpenReplyV3 timing;
+    int32_t initialBlur;
+};
+static_assert(sizeof(OpenReplyV4) == 56);
 constexpr int32_t kOpenMagic = 0x4F50454E;
 constexpr int32_t kOpenFlagLog = 1 << 0;
 constexpr int32_t kOpenFlagNoCardTilt = 1 << 1;
@@ -134,11 +141,12 @@ bool readOpenConfig(const AParcel* parcel, OpenMotionConfig& config, bool& log) 
     if (!parcel) return false;
     const int32_t size = AParcel_getDataSize(parcel);
     if (size % 4 != 0) return false;
-    for (const int32_t version : {3, 2}) {
-        const int32_t len = version == 3 ? sizeof(OpenReplyV3) : sizeof(OpenReplyV2);
+    for (const int32_t version : {4, 3, 2}) {
+        const int32_t len = version == 4 ? sizeof(OpenReplyV4) :
+                            version == 3 ? sizeof(OpenReplyV3) : sizeof(OpenReplyV2);
         if (size < len + 4) continue;
-        OpenReplyV3 wire{};
-        const auto& r = wire.config;
+        OpenReplyV4 wire{};
+        const auto& r = wire.timing.config;
         if (AParcel_marshal(parcel, reinterpret_cast<uint8_t*>(&wire), size - len, len) == STATUS_OK &&
             r.magic == kOpenMagic && r.version == version &&
             !(r.flags & ~(kOpenFlagLog | kOpenFlagNoCardTilt | kOpenFlagHasGather)) &&
@@ -149,8 +157,13 @@ bool readOpenConfig(const AParcel* parcel, OpenMotionConfig& config, bool& log) 
             config.timeScale = r.timeScale / 1000.f;
             config.cardTilt = !(r.flags & kOpenFlagNoCardTilt);
             config.hasGather = (r.flags & kOpenFlagHasGather) != 0;
-            if (version == 3 && config.cardTilt && config.hasGather) {
-                const uint64_t start = (static_cast<uint64_t>(wire.startNsHi) << 32) | wire.startNsLo;
+            if (version == 4) {
+                if (wire.initialBlur < 0 || wire.initialBlur > 2000) return false;
+                config.initialBlur = wire.initialBlur / 1000.f;
+            }
+            if (version >= 3 && config.cardTilt && config.hasGather) {
+                const uint64_t start = (static_cast<uint64_t>(wire.timing.startNsHi) << 32) |
+                                       wire.timing.startNsLo;
                 const int64_t now = monotonicNanos();
                 if (!start || start > INT64_MAX ||
                     static_cast<int64_t>(start) < now - 1'000'000'000LL ||
@@ -187,9 +200,26 @@ bool readOpenConfig(const AParcel* parcel, OpenMotionConfig& config, bool& log) 
     return true;
 }
 
-void finishOpenLocked() {
+void finishOpenLocked(const char* reason) {
     const uint64_t gen = openFlight.gate.generation;
     openActive.store(false, std::memory_order_release);
+    if (gen && openFlight.log) {
+        const int64_t end = monotonicNanos();
+        const unsigned frames = openFlight.frames;
+        const float first = frames ? (openFlight.firstSample - openFlight.requested) / 1e6f : -1.f;
+        const float last = frames ? (openFlight.lastSample - openFlight.requested) / 1e6f : -1.f;
+        const float avg = frames > 1 ? (last - first) / (frames - 1) : 0.f;
+        const float screenW = openFlight.gate.screenWidth;
+        __android_log_print(ANDROID_LOG_INFO, "IslandAnim",
+                "Home open summary gen=%llu reason=%s scale=%.2f frames=%u first=%.1fms "
+                "last=%.1fms end=%.1fms avg_interval=%.1fms max_interval=%.1fms nativeW=%.3f "
+                "customW=%.3f gather=%.1fms revealBudget=%.1fms genie=%u live=%u",
+                static_cast<unsigned long long>(gen), reason, openFlight.config.scale(),
+                frames, first, last, (end - openFlight.requested) / 1e6f, avg,
+                openFlight.maxInterval / 1e6f, openFlight.lastNativeWidth / screenW,
+                openFlight.lastCustomWidth / screenW, openFlight.config.gatherMs(),
+                openFlight.revealBudgetMs, openFlight.genieFrames, openFlight.liveFrames);
+    }
     openFlight = {};
     if (gen) {
         clearGenieOverlay(gen);
@@ -513,7 +543,7 @@ bool startIslandFlight(const AParcel* reply, const LauncherElement& element,
     {
         std::lock_guard lock(stateLock);
         finish("replaced", release);
-        finishOpenLocked();
+        finishOpenLocked("close_start");
         flight = {};
         if (!readConfig(reply, flight.config, flight.log)) return true;
         if (element.appLayerId < 0 || element.appLayerId == element.layerId) {
@@ -570,7 +600,7 @@ bool startIslandOpen(const AParcel* reply, const LauncherElement& element) {
     {
         std::lock_guard lock(stateLock);
         finish("opening", release);
-        finishOpenLocked();
+        finishOpenLocked("new_open");
         openFlight.config = config;
         openFlight.gate = {++sequence, element.layerId, element.appLayerId,
                            config.screenWidth, config.screenHeight, false, config.cardTilt, log};
@@ -592,7 +622,7 @@ bool activeIslandOpen(FlightGate* gate) {
     std::lock_guard lock(stateLock);
     if (!openActive.load(std::memory_order_relaxed)) return false;
     if (monotonicNanos() - openFlight.requested > 2'000'000'000LL) {
-        finishOpenLocked();
+        finishOpenLocked("request_watchdog");
         return false;
     }
     *gate = openFlight.gate;
@@ -633,7 +663,7 @@ bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth
             if (openFlight.revealBudgetMs < 90.f) {
                 // The first usable frame was too late to fit a coherent
                 // reveal; keep this opening entirely on its live native path.
-                finishOpenLocked();
+                finishOpenLocked("late_first_frame");
                 return false;
             }
         }
@@ -648,27 +678,36 @@ bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth
         }
     }
     if (now - openFlight.started > 1'500'000'000LL) {
-        finishOpenLocked();
+        finishOpenLocked("sample_watchdog");
         return false;
     }
     ++openFlight.frames;
     *output = openFlight.motion.sample((now - openFlight.started) / 1e6f,
                                        openFlight.revealBudgetMs);
-    if (openFlight.log && openFlight.frames <= 60) {
-        __android_log_print(ANDROID_LOG_INFO, "IslandAnim",
-                            "Home open frame #%u t=%.1f native=%.0f,%.0f %.0fx%.0f a=%.2f -> "
-                            "card=%.0f,%.0f %.0fx%.0f r=%.0f scale=%.3f",
-                            openFlight.frames, (now - openFlight.started) / 1e6f, original.left,
-                            original.top, original.width, original.height, original.alpha,
-                            output->app.left, output->app.top, output->app.width, output->app.height,
-                            output->app.radius, output->app.contentWidth / sourceWidth);
+    if (openFlight.log) {
+        if (openFlight.lastSample) {
+            openFlight.maxInterval = std::max(openFlight.maxInterval, now - openFlight.lastSample);
+        } else {
+            openFlight.firstSample = now;
+        }
+        openFlight.lastSample = now;
+        openFlight.lastNativeWidth = original.width;
+        openFlight.lastCustomWidth = output->app.width;
     }
     return true;
 }
 
-void endIslandOpen() {
+void noteOpenGenieFrame(uint64_t generation, bool presented) {
     std::lock_guard lock(stateLock);
-    if (openActive.load(std::memory_order_acquire)) finishOpenLocked();
+    if (!openActive.load(std::memory_order_relaxed) ||
+        generation != openFlight.gate.generation) return;
+    if (presented) ++openFlight.genieFrames;
+    else ++openFlight.liveFrames;
+}
+
+void endIslandOpen(const char* reason) {
+    std::lock_guard lock(stateLock);
+    if (openActive.load(std::memory_order_acquire)) finishOpenLocked(reason);
 }
 
 void onLayerRemoved(uint64_t generation, int32_t layerId) {
@@ -700,7 +739,7 @@ void onLayerRemoved(uint64_t generation, int32_t layerId) {
             clearFlightElementSurface(generation);
         }
         if (openFlight.gate.generation == generation && openFlight.gate.appLayerId == layerId) {
-            finishOpenLocked();
+            finishOpenLocked("leash_removed");
         }
     }
     if (wakeStandalone) {

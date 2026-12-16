@@ -73,10 +73,10 @@ FlightFrame sampleOpeningFunnel(const OpenMotionConfig& c, const OpenAnchor& anc
     const float screenCorner = c.screenCornerRadius > 0.f ? c.screenCornerRadius : .095f * w;
     const float radius = std::min({width * .5f, height * .5f, mix(.085f * w, screenCorner, expansion)});
     const float alpha = smooth(0.f, std::min(35.f * c.scale(), .19f * revealDurationMs), revealMs);
-    // Ramp on only once there is an incoming image; the long ease to zero
-    // completes before the overlay starts blending into the sharp live app.
-    const float blur = std::clamp(c.initialBlur * w * .020f, 0.f, 150.f) *
-                       smooth(0.f, .08f, u) * (1.f - smooth(.08f, .78f, u));
+    // The incoming window starts already out of focus at the exact setting.
+    // Clear it well before the overlay blends into the sharp live app.
+    const float peak = std::clamp(c.initialBlur * w * .020f, 0.f, 150.f);
+    const float blur = alpha > 0.f ? peak * (1.f - smooth(.10f, .78f, u)) : 0.f;
 
     FlightFrame out{};
     out.app = {cx - .5f * width, top, width, height, radius, alpha, 0.f, 0.f, 0.f, 1.f, 0.f};
@@ -85,7 +85,7 @@ FlightFrame sampleOpeningFunnel(const OpenMotionConfig& c, const OpenAnchor& anc
     // Do not request the display blur layer in this mode. It would blur
     // everything behind the app, including the outgoing notification.
     out.genie = {u < .88f, top, top + height, cx, neck, cx, width, radius, alpha * fade,
-                 0.f, 1.f, true, blur};
+                 0.f, 1.f, true, blur, peak};
     return out;
 }
 

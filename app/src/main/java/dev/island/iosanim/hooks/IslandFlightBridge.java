@@ -422,7 +422,7 @@ final class IslandFlightBridge {
         }
         int mode = prefs.getInt(IslandPrefs.KEY_PROFILE, IslandPrefs.DEFAULT_PROFILE);
         if (mode != IslandPrefs.PROFILE_TABLE && mode != IslandPrefs.PROFILE_SPRING) return false;
-        int durationPermille = Math.round(IslandPrefs.readOpenDurationScale(prefs) * 1000f);
+        int durationPermille = Math.round(IslandPrefs.readDurationScale(prefs, IslandPrefs.KEY_DESKTOP_DURATION_SCALE) * 1000f);
         float duration = durationPermille / 1000f;
         WindowMetrics metrics = sysui.getSystemService(WindowManager.class).getMaximumWindowMetrics();
         Rect display = metrics.getBounds();
@@ -464,7 +464,7 @@ final class IslandFlightBridge {
         int originalSize = reply.dataSize();
         try {
             reply.writeInt(OPEN_ANIM_MAGIC);
-            reply.writeInt(gather == null ? 2 : 3);
+            reply.writeInt(4);
             reply.writeInt(flags);
             reply.writeInt(display.width());
             reply.writeInt(display.height());
@@ -474,7 +474,8 @@ final class IslandFlightBridge {
             reply.writeInt(holeY);
             reply.writeInt(holeW);
             reply.writeInt(holeH);
-            if (gather != null) reply.writeLong(gatherStartNs);
+            reply.writeLong(gatherStartNs); // Zero when no outgoing notification gather was armed.
+            reply.writeInt(IslandPrefs.readInitialBlur(prefs) * 10); // percent -> permille
         } catch (Throwable failure) {
             reply.setDataSize(originalSize);
             reply.setDataPosition(originalSize);

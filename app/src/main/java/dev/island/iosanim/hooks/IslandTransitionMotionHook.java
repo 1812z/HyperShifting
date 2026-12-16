@@ -358,20 +358,27 @@ final class IslandTransitionMotionHook {
                             if (isOpenTiltEnabled() && sym.mGetPkgName != null
                                     && sym.mGetPkgName.invoke(view) instanceof String pkg
                                     && (!(chain.getArg(3) instanceof Bundle request)
-                                            || pkg.equals(request.getString("packageName", pkg)))
-                                    && prepareNotificationGather(sym, windowView, view, pkg)) {
-                                return result;
+                                            || pkg.equals(request.getString("packageName", pkg)))) {
+                                prepareNotificationGather(sym, windowView, view, pkg);
                             }
                             Object delegate = sym.mGetAnimatorDelegate.invoke(view);
                             if (delegate != null) {
+                                // Keep the real card animated while the launcher prepares the open.
+                                // The capture is a timing ticket, never a second set of pixels here.
+                                notificationGather.useNativeCollapse(view);
                                 lastExpandedHiddenView = new WeakReference<>(view);
                                 lastExpandedHiddenAtMs = SystemClock.uptimeMillis();
                                 sym.mExpandedToHiddenAnimation.invoke(delegate, view, false);
-                                host.log(Log.INFO, "Island expand: immediate expandedToHiddenAnimation on tap", null);
+                                host.log(Log.INFO, "Island expand: native animated collapse before open", null);
+                            } else {
+                                notificationGather.cancel();
                             }
                         }
                     }
                 } catch (Throwable error) {
+                    notificationGather.cancel();
+                    lastExpandedHiddenView = new WeakReference<>(null);
+                    lastExpandedHiddenAtMs = 0L;
                     host.log(Log.WARN, "Immediate expanded-hidden animation failed", error);
                 }
             }
@@ -554,6 +561,10 @@ final class IslandTransitionMotionHook {
                 || !(chain.getArg(0) instanceof View view)) {
             return chain.proceed();
         }
+        if (view == lastExpandedHiddenView.get()
+                && SystemClock.uptimeMillis() - lastExpandedHiddenAtMs < 600L) {
+            return null;
+        }
         if (isOpenTiltEnabled() && notificationGather.onNativeOpen(view)) {
             try {
                 return chain.proceed();
@@ -561,10 +572,6 @@ final class IslandTransitionMotionHook {
                 notificationGather.cancel();
                 throw error;
             }
-        }
-        if (view == lastExpandedHiddenView.get()
-                && SystemClock.uptimeMillis() - lastExpandedHiddenAtMs < 600L) {
-            return null;
         }
         try {
             Object delegate = sym.mGetAnimatorDelegate.invoke(view);

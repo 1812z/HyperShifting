@@ -1,0 +1,40 @@
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include "flight.h"
+
+namespace island {
+
+// A delayed capture still reveals at the configured initial strength.
+// Approach the shared time envelope gently, without leaving blur in the
+// final unwarped handoff.
+inline float openingProjectionBlur(float desiredPx, float peakPx, bool hasPresented, float elapsedMs) {
+    if (!(desiredPx > 0.f) || !(peakPx > 0.f)) return 0.f;
+    if (!hasPresented) return peakPx;
+    const float u = std::clamp(elapsedMs / 65.f, 0.f, 1.f);
+    const float remaining = std::clamp(desiredPx / (.22f * peakPx), 0.f, 1.f);
+    const float carry = (1.f - u * u * (3.f - 2.f * u)) *
+                        (remaining * remaining * (3.f - 2.f * remaining));
+    return desiredPx + (peakPx - desiredPx) * carry;
+}
+
+// At most one preceding rendered pose. Never use a lagging warped image
+// during live handoff, when the real window is visible immediately underneath.
+inline bool matchesOpeningPose(const GenieWarp& from, const GenieWarp& to,
+                               float screenWidth, float screenHeight, float ageMs,
+                               bool handingOff) {
+    if (!(from.opening && to.opening && from.active && to.active &&
+          ageMs >= 0.f && ageMs <= 26.f)) return false;
+    const float tol = handingOff ? .012f : .10f;
+    return std::abs(from.topY - to.topY) < tol * screenHeight &&
+           std::abs(from.botY - to.botY) < tol * screenHeight &&
+           std::abs(from.topWidth - to.topWidth) < tol * screenWidth &&
+           std::abs(from.botWidth - to.botWidth) < tol * screenWidth &&
+           std::abs(from.topCenterX - to.topCenterX) < tol * screenWidth &&
+           std::abs(from.botCenterX - to.botCenterX) < tol * screenWidth &&
+           std::abs(from.alpha - to.alpha) <= (handingOff ? .22f : .35f) &&
+           (!handingOff || from.blurPx == 0.f);
+}
+
+}  // namespace island

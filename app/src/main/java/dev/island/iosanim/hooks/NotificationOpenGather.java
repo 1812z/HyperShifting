@@ -35,6 +35,7 @@ final class NotificationOpenGather {
         final Path clip = new Path();
         volatile NotificationOpenGatherMotion.Timeline timeline;
         boolean openEvent; // Main thread only.
+        boolean nativeCollapse; // Main thread only.
         boolean playing; // Main thread only.
 
         Capture(View window, View owner, String packageName, long now, RenderNode recording,
@@ -104,9 +105,14 @@ final class NotificationOpenGather {
         main.post(() -> startIfReady(capture));
     }
 
+    void useNativeCollapse(View owner) {
+        Capture capture = preparedCapture();
+        if (capture != null && capture.owner.get() == owner) capture.nativeCollapse = true;
+    }
+
     boolean onNativeOpen(View owner) {
         Capture capture = preparedCapture();
-        if (capture == null || capture.owner.get() != owner) return false;
+        if (capture == null || capture.owner.get() != owner || capture.nativeCollapse) return false;
         capture.openEvent = true;
         startIfReady(capture);
         return true;
@@ -114,7 +120,8 @@ final class NotificationOpenGather {
 
     private void startIfReady(Capture capture) {
         NotificationOpenGatherMotion.Timeline timeline = capture.timeline;
-        if (preparedCapture() != capture || timeline == null || !capture.openEvent || capture.playing) return;
+        if (preparedCapture() != capture || timeline == null || !capture.openEvent
+                || capture.nativeCollapse || capture.playing) return;
         long remainingNs = timeline.revealNs() - System.nanoTime();
         if (remainingNs <= 0L) {
             cancel(capture);

@@ -43,10 +43,6 @@ public final class IslandPrefs {
     public static final String KEY_SPLIT_DURATION_SCALE = "split_duration_scale";
     public static final float DEFAULT_SPLIT_DURATION_SCALE = 1.0f;
 
-    /** Multiplies the island-to-app open animation duration (ms). */
-    public static final String KEY_OPEN_DURATION_SCALE = "open_duration_scale";
-    public static final float DEFAULT_OPEN_DURATION_SCALE = 1.0f;
-
     public static final String KEY_INITIAL_BLUR = "initial_blur_percent";
     public static final float DEFAULT_INITIAL_BLUR = 100f;
     public static final float MAX_INITIAL_BLUR = 200f;
@@ -126,10 +122,6 @@ public final class IslandPrefs {
                     DEFAULT_SPLIT_DURATION_SCALE);
         }
         return readDurationScale(preferences, KEY_ISLAND_DURATION_SCALE, DEFAULT_DURATION_SCALE);
-    }
-
-    public static float readOpenDurationScale(SharedPreferences preferences) {
-        return readDurationScale(preferences, KEY_OPEN_DURATION_SCALE, DEFAULT_OPEN_DURATION_SCALE);
     }
 
     public static int readHandoffDelayMs(SharedPreferences preferences) {

@@ -30,6 +30,7 @@ struct GenieWarp {
     // Only the reverse flight is driven exclusively by the launcher's frames.
     bool opening{};
     float blurPx{};
+    float initialBlurPx{};
 };
 
 // Screen pixels before rotation about the center. cropAnchorY is the fraction
@@ -84,6 +85,7 @@ bool startIslandOpen(const AParcel* reply, const LauncherElement& element);
 bool activeIslandOpen(FlightGate* gate);
 bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth,
                       float sourceHeight, const WindowFrame& original, FlightFrame* output);
-void endIslandOpen();
+void noteOpenGenieFrame(uint64_t generation, bool presented);
+void endIslandOpen(const char* reason);
 
 }  // namespace island

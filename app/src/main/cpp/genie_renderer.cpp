@@ -1,6 +1,7 @@
 #include "genie_renderer.h"
 
 #include "genie_capture_quality.h"
+#include "opening_render_match.h"
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -290,6 +291,7 @@ struct RenderRequest {
     float cropTop{};
     float cropH{1.f};
     bool pending{};
+    int64_t queuedNs{};
 };
 
 struct RenderResult {
@@ -298,6 +300,8 @@ struct RenderResult {
     AHardwareBuffer* ahb{};
     int fenceFd{-1};
     bool ok{};
+    int64_t queuedNs{};
+    GenieWarp pose{};
 };
 
 const void* vtablePtr(const void* raw) {
@@ -780,20 +784,22 @@ public:
     }
 
     void startCapture(uint64_t generation, const void* appSurface, float sourceWidth,
-                      float sourceHeight, float screenWidth, float screenHeight, bool opening = false) {
+                      float sourceHeight, float screenWidth, float screenHeight, bool opening = false,
+                      bool refreshOpening = false) {
         if (!ready_ || !appSurface || !(sourceWidth >= 1.f && sourceHeight >= 1.f &&
                                         screenWidth >= 1.f && screenHeight >= 1.f)) {
             return;
         }
         uint64_t expected = lastStartedGen_.load(std::memory_order_relaxed);
-        if (expected >= generation) return;
+        if (refreshOpening ? expected != generation : expected >= generation) return;
         ASurfaceControl* nativeSc = display_.asNativeSurface(appSurface);
         if (!nativeSc) return;
         SpOut handleOut = gui_.getHandle(nativeSc);
         void* handlePtr = handleOut.ptr;
         handleOut.ptr = nullptr;
         if (!handlePtr) return;
-        if (!lastStartedGen_.compare_exchange_strong(expected, generation,
+        if (!refreshOpening &&
+            !lastStartedGen_.compare_exchange_strong(expected, generation,
                                                      std::memory_order_acq_rel)) {
             decStrongVbase(gui_, handlePtr, &handlePtr);
             return;
@@ -804,6 +810,16 @@ public:
             if (lastStartedGen_.load(std::memory_order_acquire) != generation) {
                 decStrongVbase(gui_, handlePtr, &handlePtr);
                 return;
+            }
+            if (refreshOpening) {
+                if (openingRejectedCaptureGen_.load(std::memory_order_acquire) != generation ||
+                    openingRetriedGen_.load(std::memory_order_relaxed) >= generation ||
+                    captureReadyGen_.load(std::memory_order_acquire) != generation) {
+                    decStrongVbase(gui_, handlePtr, &handlePtr);
+                    return;
+                }
+                openingRetriedGen_.store(generation, std::memory_order_release);
+                captureReadyGen_.store(0, std::memory_order_release);
             }
             staleHandle = captureReq_.layerHandle;
             captureReq_.opening = opening;
@@ -832,14 +848,35 @@ public:
         if (captureReadyGen_.load(std::memory_order_acquire) != generation) {
             return false;
         }
+        if (genie.opening && openingRejectedCaptureGen_.load(std::memory_order_acquire) == generation) {
+            // A first capture may be only the cold-start background. Retry
+            // once while the window still has room to reveal, never on a
+            // visible valid capture or a fullscreen app. The worker owns it.
+            if (appFrame.width < .48f * screenWidth && genie.alpha >= .04f &&
+                openingRetriedGen_.load(std::memory_order_acquire) < generation) {
+                startCapture(generation, appSurface, sourceWidth, sourceHeight, screenWidth,
+                             screenHeight, /*opening=*/true, /*refreshOpening=*/true);
+            }
+            return false;
+        }
 
+        const int64_t nowNs = genie.opening ? monotonicNanos() : 0;
+        const bool handoff = genie.opening && genie.alpha < appFrame.alpha;
+        float projectedBlur = genie.blurPx;
         if (genie.opening) {
-            // Warm up the capture during gather. Do not swap a late texture
-            // into an already large live window, or latch an invisible buffer.
-            if (genie.alpha < .04f) return false;
+            // Do not swap a late texture into a mostly visible live app.
             std::lock_guard overlayLock(overlayLock_);
-            if (appFrame.width > .46f * screenWidth &&
-                (!overlayVisible_ || visibleGen_ != generation)) return false;
+            if (openingFallbackGen_ == generation) return false;
+            projectedBlur = openingProjectionBlur(
+                    genie.blurPx, genie.initialBlurPx, openingFirstGen_ == generation,
+                    (nowNs - openingFirstNs_) / 1e6f);
+            if (!overlayVisible_ || visibleGen_ != generation) {
+                if (genie.alpha < .04f) return false;
+                if (appFrame.width > .58f * screenWidth) {
+                    openingFallbackGen_ = generation;
+                    return false;
+                }
+            }
         }
 
         float cropTop = 0.f;
@@ -847,15 +884,26 @@ public:
         computeCrop(appFrame, genie, sourceWidth, sourceHeight, cropTop, cropH);
 
         uint64_t seq = 0;
+        RenderResult res{};
         {
             std::lock_guard lock(stateLock_);
             if (captureReadyGen_.load(std::memory_order_acquire) != generation) return false;
             seq = ++renderSeq_;
+            if (genie.opening && renderRes_.ok && renderRes_.ahb &&
+                renderRes_.generation == generation && renderRes_.seq + 1 == seq &&
+                matchesOpeningPose(renderRes_.pose, genie, screenWidth, screenHeight,
+                                   (nowNs - renderRes_.queuedNs) / 1e6f, handoff)) {
+                res = renderRes_;
+                renderRes_.fenceFd = -1;
+                renderRes_.ok = false;
+            }
             renderReq_.seq = seq;
             renderReq_.generation = generation;
             renderReq_.genie = genie;
+            renderReq_.genie.blurPx = projectedBlur;
             renderReq_.cropTop = cropTop;
             renderReq_.cropH = cropH;
+            renderReq_.queuedNs = nowNs;
             renderReq_.pending = true;
             idleReleasePending_ = false;
             standaloneGen_ = genie.opening ? 0 : generation;
@@ -866,11 +914,13 @@ public:
         }
         workerCv_.notify_one();
 
-        RenderResult res{};
-        {
+        // The return path retains its original synchronous rendezvous.
+        // Opening only uses the completed previous projection, avoiding a
+        // condition wait (and any GPU readback time) on Home's frame thread.
+        if (!genie.opening) {
             std::unique_lock lock(stateLock_);
             const bool done = resultCv_.wait_for(lock, kRenderTimeout, [&] {
-                return renderRes_.seq >= seq || (!genie.opening && !renderReq_.pending);
+                return renderRes_.seq >= seq || !renderReq_.pending;
             });
             if (done && renderRes_.seq == seq && renderRes_.ok && renderRes_.ahb) {
                 res = renderRes_;
@@ -884,13 +934,28 @@ public:
             if (res.fenceFd >= 0) close(res.fenceFd);
             return false;
         }
+        const auto miss = [&] {
+            if (!overlayVisible_ || visibleGen_ != generation) return false;
+            if (!genie.opening) return true;
+            if (!handoff && !openingHeld_ &&
+                matchesOpeningPose(openingPresentedPose_, genie, screenWidth, screenHeight,
+                                   (nowNs - openingPresentedNs_) / 1e6f, false)) {
+                openingHeld_ = true;
+                return true;
+            }
+            // Once the live surface is exposed, never switch back to warped
+            // or stale imagery in this transition.
+            hideOverlayLocked(transaction);
+            openingFallbackGen_ = generation;
+            return false;
+        };
         if (!res.ok) {
             if (res.fenceFd >= 0) close(res.fenceFd);
-            return overlayVisible_ && visibleGen_ == generation;
+            return miss();
         }
         if (!ensureOverlaySurfaceLocked()) {
             if (res.fenceFd >= 0) close(res.fenceFd);
-            return false;
+            return genie.opening ? miss() : false;
         }
         refreshHostSurfaceLocked(generation, /*preferMainSurface=*/false);
         if (display_.txReparent && (!hostSurface_ ||
@@ -901,14 +966,14 @@ public:
                 __android_log_print(ANDROID_LOG_WARN, kLogTag,
                                     "Genie waiting for Display-0 host");
             }
-            return false;
+            return genie.opening ? miss() : false;
         }
 
         ASurfaceTransaction* nativeTx = display_.nativeTxMut(transaction);
         ASurfaceControl* asOverlay = display_.asNativeSurface(overlaySurface_);
         if (!nativeTx || !asOverlay) {
             if (res.fenceFd >= 0) close(res.fenceFd);
-            return false;
+            return genie.opening ? miss() : false;
         }
 
         const int32_t w = fboWidth_.load(std::memory_order_acquire);
@@ -922,6 +987,17 @@ public:
         }
         overlayVisible_ = true;
         visibleGen_ = generation;
+        if (genie.opening) {
+            if (openingFirstGen_ != generation) {
+                // After submitting the first valid image at the configured
+                // initial setting, fade gently instead of catching up in one frame.
+                openingFirstGen_ = generation;
+                openingFirstNs_ = nowNs;
+            }
+            openingPresentedNs_ = res.queuedNs;
+            openingPresentedPose_ = res.pose;
+            openingHeld_ = false;
+        }
         if (!loggedRenderOk_) {
             loggedRenderOk_ = true;
             __android_log_print(ANDROID_LOG_INFO, kLogTag,
@@ -936,17 +1012,7 @@ public:
             std::lock_guard overlayLock(overlayLock_);
             if (overlaySurface_ && overlayVisible_ && visibleGen_ <= generation) {
                 if (transaction) {
-                    ASurfaceTransaction* nativeTx = display_.nativeTxMut(transaction);
-                    ASurfaceControl* asOverlay = display_.asNativeSurface(overlaySurface_);
-                    if (nativeTx && asOverlay) {
-                        display_.txSetBuffer(nativeTx, asOverlay, nullptr, -1);
-                        if (display_.txSetVisibility) {
-                            display_.txSetVisibility(nativeTx, asOverlay,
-                                                     ASURFACE_TRANSACTION_VISIBILITY_HIDE);
-                        }
-                    }
-                    display_.txHide(transaction, overlaySurface_);
-                    overlayVisible_ = false;
+                    hideOverlayLocked(transaction);
                 } else {
                     hideDetachedOverlayLocked();
                 }
@@ -956,6 +1022,19 @@ public:
     }
 
 private:
+    void hideOverlayLocked(void* transaction) {
+        ASurfaceTransaction* nativeTx = display_.nativeTxMut(transaction);
+        ASurfaceControl* asOverlay = display_.asNativeSurface(overlaySurface_);
+        if (nativeTx && asOverlay) {
+            display_.txSetBuffer(nativeTx, asOverlay, nullptr, -1);
+            if (display_.txSetVisibility) {
+                display_.txSetVisibility(nativeTx, asOverlay, ASURFACE_TRANSACTION_VISIBILITY_HIDE);
+            }
+        }
+        display_.txHide(transaction, overlaySurface_);
+        overlayVisible_ = false;
+    }
+
     static void computeCrop(const WindowFrame& appFrame, const GenieWarp& genie,
                             float sourceWidth, float sourceHeight, float& outCropTop,
                             float& outCropH) {
@@ -1567,6 +1646,11 @@ private:
     void executeCapture(uint64_t generation, void* layerHandle, int32_t srcW, int32_t srcH,
                         int32_t fboW, int32_t fboH, bool opening) {
         releaseCaptureTexture();
+        if (opening) {
+            checkedOpeningGen_ = 0;
+            openingDrawable_ = false;
+            openingRejectedCaptureGen_.store(0, std::memory_order_release);
+        }
         if (!initEglOnWorker() || !ensureOutputSlots(fboW, fboH)) {
             decStrongVbase(gui_, layerHandle, &layerHandle);
             return;
@@ -1682,6 +1766,8 @@ private:
         RenderResult res{};
         res.seq = req.seq;
         res.generation = req.generation;
+        res.queuedNs = req.queuedNs;
+        res.pose = req.genie;
         const int32_t fboW = fboWidth_.load(std::memory_order_relaxed);
         const int32_t fboH = fboHeight_.load(std::memory_order_relaxed);
         if (!eglReady_ || !capTex_ ||
@@ -1792,6 +1878,9 @@ private:
                 }
                 checkedOpeningGen_ = req.generation;
                 openingDrawable_ = hasVisibleCaptureContent(probe, g.alpha);
+                if (!openingDrawable_) {
+                    openingRejectedCaptureGen_.store(req.generation, std::memory_order_release);
+                }
             }
             if (!g.opening && !loggedDrawDiag_) {
                 loggedDrawDiag_ = true;
@@ -1919,6 +2008,8 @@ private:
     // These two are private to the GL worker.
     uint64_t checkedOpeningGen_{};
     bool openingDrawable_{};
+    std::atomic<uint64_t> openingRetriedGen_{};
+    std::atomic<uint64_t> openingRejectedCaptureGen_{};
     std::atomic<uint64_t> lastStartedGen_{0};
     std::atomic<uint64_t> captureReadyGen_{0};
     std::atomic<int32_t> fboWidth_{0};
@@ -1936,6 +2027,11 @@ private:
     std::chrono::steady_clock::time_point nextStandaloneTick_{};
 
     std::mutex overlayLock_;
+    uint64_t openingFallbackGen_{}, openingFirstGen_{};
+    int64_t openingFirstNs_{};
+    bool openingHeld_{};
+    int64_t openingPresentedNs_{};
+    GenieWarp openingPresentedPose_{};
     void* overlaySurface_{nullptr};
     bool overlayVisible_{false};
     ASurfaceControl* hostSurface_{nullptr};

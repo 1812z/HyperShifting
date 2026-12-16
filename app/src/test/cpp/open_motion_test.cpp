@@ -118,11 +118,8 @@ void checkFunnel() {
                 assert(g.botWidth >= prev.genie.botWidth - .01f);
                 assert(g.botY >= prev.genie.botY - .01f);
                 assert(g.blurPx >= 0.f && f.blurRadius == 0 && f.displayBlurRadius == 0);
-                if (i <= 80) {
-                    assert(g.blurPx >= prev.genie.blurPx - .01f);
-                } else {
-                    assert(g.blurPx <= prev.genie.blurPx + .01f);
-                }
+                if (i == 1) assert(g.blurPx == g.initialBlurPx);
+                else assert(g.blurPx <= prev.genie.blurPx + .01f);
                 assert(f.app.alpha >= prev.app.alpha && f.app.alpha <= 1.f);
                 assert(f.app.top >= 0.f && f.app.top + f.app.height <= kHeight + .01f);
                 assert(std::abs(f.app.width - g.botWidth) < .01f);
@@ -177,7 +174,8 @@ void checkSharedGatherDeadline() {
             const auto rising = motion.sample(float(reveal + 3 * ms - start) / float(ms));
             const auto later = motion.sample(float(reveal + 6 * ms - start) / float(ms));
             assert(rising.app.alpha > 0.f && later.app.alpha > rising.app.alpha);
-            assert(rising.genie.blurPx > 0.f && later.genie.blurPx > rising.genie.blurPx);
+            assert(rising.genie.blurPx == rising.genie.initialBlurPx &&
+                   later.genie.blurPx == rising.genie.blurPx);
         }
         const int64_t coldFirstFrame = reveal + 120 * ms;
         auto start = motion.startNs(coldFirstFrame, requested);
@@ -203,7 +201,7 @@ void checkSharedGatherDeadline() {
         }
         assert(motion.revealBudgetMs(motion.startNs(requested + 415 * ms, requested), requested) < 90.f);
     }
-    std::puts("OpenMotion passed synchronized clear gather, ramped texture-only blur and cold starts");
+    std::puts("OpenMotion passed synchronized clear gather, configured texture-only blur and cold starts");
 }
 void checkOpeningTempoRange() {
     const OpenAnchor anchor{430.f, kWidth * .5f, .02f * kHeight};

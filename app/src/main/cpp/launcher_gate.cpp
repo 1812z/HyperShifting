@@ -122,7 +122,8 @@ binder_status_t observeTransaction(AIBinder* binder, transaction_code_t code, AP
         if (selection.endsOpening(code, identity)) {
             // Also invalidate an in-flight open reply, not a newer closing flight.
             if (selection.opening.started && !selection.opening.confirmed) ++latestRequest;
-            endIslandOpen();
+            endIslandOpen(code == kOpenEnd ? "oem_open_end" :
+                          code == kFinish ? "oem_finish" : "superseded");
         }
         if (selection.begin(code, identity, monotonicNanos(), element)) {
             request = ++latestRequest;
