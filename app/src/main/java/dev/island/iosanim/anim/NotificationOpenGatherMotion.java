@@ -38,7 +38,7 @@ public final class NotificationOpenGatherMotion {
     public static int nominalExpandedMs(float openScale) {
         float speed = scale(openScale);
         float fromRequest = speed <= 1f
-                ? 240f + (speed - .5f) * 234f : 357f + (speed - 1f) * 63f;
+                ? 240f + (speed - .5f) * 168f : 324f + (speed - 1f) * 96f;
         return Math.round(fromRequest - PREPARE_DRAW_NS / 1_000_000f);
     }
 

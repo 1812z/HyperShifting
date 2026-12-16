@@ -245,7 +245,7 @@ void checkOpeningTempoRange() {
                 assert(std::abs(end.app.width - kWidth) < .01f);
                 assert(std::abs(end.app.height - kHeight) < .01f);
                 if (gather && leadMs == 24 && (tick == 10 || tick == 20 || tick == 40)) {
-                    const auto expected = tick == 10 ? 125.f : tick == 20 ? 187.f : 230.f;
+                    const auto expected = tick == 10 ? 125.f : tick == 20 ? 154.f : 230.f;
                     assert(std::abs(reveal - expected) < .01f);
                 }
                 prevTotal = wallMs;
@@ -263,6 +263,7 @@ void checkVerifiedLeaseBudget() {
     const OpenLeashSample secondOpen{true, true, 81, 3.f, 669.f, 674.f, 17.f};
     const OpenLeashSample shortest{true, true, 79, 4.f, 651.f, 660.f, 18.f};
     assert(evidence.safeMs(1 * second) == 0.f);
+    assert(evidence.safeMs(1 * second, true) == 615.f);
     evidence.record(first, 1 * second);
     evidence.record(secondOpen, 2 * second);
     assert(evidence.safeMs(2 * second) == 0.f);
@@ -287,7 +288,7 @@ void checkVerifiedLeaseBudget() {
     const OpenAnchor anchor{430.f, kWidth * .5f, .02f * kHeight};
     OpenMotion motion;
     motion.begin(config, anchor);
-    assert(motion.durationMs() == 357.f);
+    assert(motion.durationMs() == 324.f);
     config.timeScale = 2.f;
     motion.begin(config, anchor);
     assert(motion.durationMs() == 611.f);
@@ -297,6 +298,18 @@ void checkVerifiedLeaseBudget() {
     motion.begin(config, anchor);
     assert(motion.durationMs() == 960.f);  // unchanged rectangular path
     config.cardTilt = true;
+    OpenLeashEvidence cold;
+    config.provenLeashMs = cold.safeMs(1 * second, true);
+    constexpr int64_t requested = 1'000'000'000;
+    config.gatherStartNs = requested + 24'000'000;
+    motion.begin(config, anchor);
+    const auto startNs = motion.startNs(requested + 5'000'000, requested);
+    const auto budget = motion.revealBudgetMs(startNs, requested);
+    assert(motion.durationMs() == 615.f && budget == 425.f);
+    const auto stillMoving = motion.sample(300.f, budget);
+    assert(stillMoving.app.width < .65f * kWidth && stillMoving.genie.active);
+    const auto handoff = motion.sample(591.f, budget);
+    assert(handoff.app.width == kWidth && !handoff.genie.active);
     config.provenLeashMs = 0.f;
     motion.begin(config, anchor);
     assert(motion.durationMs() == 420.f);
@@ -306,6 +319,7 @@ void checkVerifiedLeaseBudget() {
     shortLease.endMs = 477.f;
     evidence.record(shortLease, 6 * second);
     assert(evidence.safeMs(6 * second) == 0.f);  // Revoke, don't train on it.
+    assert(evidence.safeMs(6 * second, true) == 0.f);
     evidence.record(first, 7 * second);
     assert(evidence.safeMs(7 * second) == 0.f);
     evidence.record(secondOpen, 8 * second);

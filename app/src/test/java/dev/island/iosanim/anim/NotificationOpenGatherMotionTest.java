@@ -45,10 +45,10 @@ public class NotificationOpenGatherMotionTest {
 
     @Test public void displayedDurationMatchesTheNativeOpeningSchedule() {
         assertEquals(216, NotificationOpenGatherMotion.nominalExpandedMs(.5f));
-        assertEquals(333, NotificationOpenGatherMotion.nominalExpandedMs(1f));
+        assertEquals(300, NotificationOpenGatherMotion.nominalExpandedMs(1f));
         assertEquals(396, NotificationOpenGatherMotion.nominalExpandedMs(2f));
-        assertEquals(365, NotificationOpenGatherMotion.nominalExpandedMs(1.5f));
-        assertEquals(333, NotificationOpenGatherMotion.nominalExpandedMs(Float.NaN));
+        assertEquals(348, NotificationOpenGatherMotion.nominalExpandedMs(1.5f));
+        assertEquals(300, NotificationOpenGatherMotion.nominalExpandedMs(Float.NaN));
     }
 
     @Test public void rejectsInvalidGeometryAndUsesSmallerCenteredFallback() {

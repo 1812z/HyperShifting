@@ -44,10 +44,11 @@ struct OpenLeashSample {
 class OpenLeashEvidence {
 public:
     void record(const OpenLeashSample& sample, int64_t now);
-    float safeMs(int64_t now) const;
+    float safeMs(int64_t now, bool verifiedExpanded = false) const;
 
 private:
     int64_t lastRecorded_{};
+    int64_t shortLeaseAt_{};
     float shortestSpanMs_{};
     unsigned samples_{};
 };

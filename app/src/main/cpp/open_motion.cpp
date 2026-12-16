@@ -14,12 +14,18 @@ constexpr float kOpenDurationMs = 480.f;
 // of the returning path. Target fullscreen before Home can take over.
 constexpr float kOpeningBaseMaxMs = 420.f;
 constexpr float kOpeningProvenMaxMs = 624.f;
+constexpr float kOpeningOneXMs = 324.f;
+// Expanded 9262 openings on the verified frame path retained callbacks
+// for 643–701 ms on-device. Leave a margin instead of waiting for training
+// on every launcher restart. Compact and unverified routes are not seeded.
+constexpr float kOpeningVerifiedExpandedMs = 615.f;
 constexpr int64_t kLeaseEvidenceAgeNs = 10LL * 60 * 1'000'000'000;
 
 float openingTargetMs(float scale, float provenLeashMs) {
     const float s = std::clamp(scale, .5f, 2.f);
     const float max = std::clamp(provenLeashMs, kOpeningBaseMaxMs, kOpeningProvenMaxMs);
-    return s <= 1.f ? 240.f + (s - .5f) * 234.f : 357.f + (s - 1.f) * (max - 357.f);
+    return s <= 1.f ? 240.f + (s - .5f) * (kOpeningOneXMs - 240.f) * 2.f
+                    : kOpeningOneXMs + (s - 1.f) * (max - kOpeningOneXMs);
 }
 constexpr float kOpenDecayK = 0.6f;
 
@@ -105,23 +111,29 @@ FlightFrame sampleOpeningFunnel(const OpenMotionConfig& c, const OpenAnchor& anc
 void OpenLeashEvidence::record(const OpenLeashSample& s, int64_t now) {
     if (!s.oemEnd || now <= 0) return; // No timeout, cancellation, or app switch evidence.
     // Revoke an extension after a real early OEM end; never train on it.
-    if (!s.terminalPose || s.lastMs < 520.f) {
+    if (s.lastMs < 520.f) {
         *this = {};
+        shortLeaseAt_ = now;
         return;
     }
-    if (!(s.frames >= 24 && s.firstMs >= 0.f && s.firstMs <= 80.f &&
+    if (s.lastMs < kOpeningVerifiedExpandedMs + 20.f) shortLeaseAt_ = now;
+    if (!(s.terminalPose && s.frames >= 24 && s.firstMs >= 0.f && s.firstMs <= 80.f &&
           s.lastMs <= s.endMs && s.endMs - s.lastMs <= 50.f &&
           s.endMs <= 900.f && s.longestGapMs <= 55.f)) return;
     if (!lastRecorded_ || now < lastRecorded_ || now - lastRecorded_ > kLeaseEvidenceAgeNs) {
-        *this = {};
+        samples_ = 0;
     }
     shortestSpanMs_ = samples_ ? std::min(shortestSpanMs_, s.lastMs) : s.lastMs;
     samples_ = std::min(samples_ + 1, 3u);
     lastRecorded_ = now;
 }
 
-float OpenLeashEvidence::safeMs(int64_t now) const {
-    if (samples_ < 3 || now < lastRecorded_ || now - lastRecorded_ > kLeaseEvidenceAgeNs) return 0.f;
+float OpenLeashEvidence::safeMs(int64_t now, bool verifiedExpanded) const {
+    if (now <= 0) return 0.f;
+    if (samples_ < 3 || now < lastRecorded_ || now - lastRecorded_ > kLeaseEvidenceAgeNs) {
+        const bool shortLease = shortLeaseAt_ && now >= shortLeaseAt_;
+        return verifiedExpanded && !shortLease ? kOpeningVerifiedExpandedMs : 0.f;
+    }
     // Last usable app callback is no later than the OEM end, so keep 40ms
     // from the shortest *callback* span, not merely the latest notification.
     return std::clamp(shortestSpanMs_ - 40.f, kOpeningBaseMaxMs, kOpeningProvenMaxMs);

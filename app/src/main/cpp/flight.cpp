@@ -634,7 +634,7 @@ bool startIslandOpen(const OpenMotionConfig& config, bool log, const LauncherEle
         openFlight.stockTimingEligible = config.cardTilt && isVerifiedOpening9262();
         if (openFlight.stockTimingEligible) {
             openFlight.config.provenLeashMs =
-                    openLeashEvidence[config.hasGather].safeMs(acceptedNs);
+                    openLeashEvidence[config.hasGather].safeMs(acceptedNs, config.hasGather);
         }
         openFlight.gate = {++sequence, element.layerId, element.appLayerId,
                            config.screenWidth, config.screenHeight, false, config.cardTilt, log};
@@ -698,6 +698,11 @@ bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth
         openFlight.motion.begin(openFlight.config, anchor);
         openFlight.started = openFlight.motion.startNs(now, openFlight.requested);
         if (openFlight.config.cardTilt) {
+            if (openDiagnosticEnabled()) {
+                noteOpenDiag(OpenDiag::TimingPlan,
+                             static_cast<int>(std::round(openFlight.config.scale() * 1000.f)),
+                             static_cast<int>(std::round(openFlight.motion.durationMs())));
+            }
             openFlight.revealBudgetMs =
                     openFlight.motion.revealBudgetMs(openFlight.started, openFlight.requested);
             if (openFlight.revealBudgetMs < 90.f) {
