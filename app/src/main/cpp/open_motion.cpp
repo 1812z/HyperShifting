@@ -117,33 +117,45 @@ FlightFrame sampleOpeningFunnel(const OpenMotionConfig& c, const OpenAnchor& anc
 
 void OpenLeashEvidence::record(const OpenLeashSample& s, int64_t now) {
     if (!s.oemEnd || now <= 0) return; // No timeout, cancellation, or app switch evidence.
-    // Revoke an extension after a real early OEM end; never train on it.
-    if (s.lastMs < 520.f) {
-        *this = {};
+    if (!(s.frames >= 24 && s.firstMs >= 0.f && s.firstMs <= 80.f &&
+          s.lastMs >= s.firstMs && s.lastMs <= s.endMs && s.endMs - s.lastMs <= 50.f &&
+          s.endMs <= 900.f && s.longestGapMs <= 55.f)) return;
+    // A real early OEM end is a ceiling, not proof that every follow-up
+    // needs the generic 420 ms schedule. Keep a bounded measured fallback.
+    constexpr float verifiedSafetyMs = 24.f;
+    if (s.lastMs < kOpeningVerifiedExpandedMs + verifiedSafetyMs) {
+        shortBudgetMs_ = std::clamp(s.lastMs - verifiedSafetyMs,
+                                    kOpeningBaseMaxMs, kOpeningVerifiedExpandedMs);
         shortLeaseAt_ = now;
+    }
+    if (s.lastMs < 520.f || !s.terminalPose) {
+        if (shortLeaseAt_ == now) samples_ = next_ = 0;
         return;
     }
-    if (s.lastMs < kOpeningVerifiedExpandedMs + 20.f) shortLeaseAt_ = now;
-    if (!(s.terminalPose && s.frames >= 24 && s.firstMs >= 0.f && s.firstMs <= 80.f &&
-          s.lastMs <= s.endMs && s.endMs - s.lastMs <= 50.f &&
-          s.endMs <= 900.f && s.longestGapMs <= 55.f)) return;
     if (!lastRecorded_ || now < lastRecorded_ || now - lastRecorded_ > kLeaseEvidenceAgeNs) {
-        samples_ = 0;
+        samples_ = next_ = 0;
     }
-    shortestSpanMs_ = samples_ ? std::min(shortestSpanMs_, s.lastMs) : s.lastMs;
-    samples_ = std::min(samples_ + 1, 3u);
+    recentSpans_[next_] = s.lastMs;
+    next_ = (next_ + 1u) % recentSpans_.size();
+    samples_ = std::min(samples_ + 1u, 3u);
     lastRecorded_ = now;
 }
 
 float OpenLeashEvidence::safeMs(int64_t now, bool verifiedExpanded) const {
     if (now <= 0) return 0.f;
     if (samples_ < 3 || now < lastRecorded_ || now - lastRecorded_ > kLeaseEvidenceAgeNs) {
-        const bool shortLease = shortLeaseAt_ && now >= shortLeaseAt_;
-        return verifiedExpanded && !shortLease ? kOpeningVerifiedExpandedMs : 0.f;
+        const bool recentShort = shortLeaseAt_ && now >= shortLeaseAt_ &&
+                                 now - shortLeaseAt_ <= kLeaseEvidenceAgeNs;
+        // An unknown cold route can start with the verified built-in margin.
+        // Once our observations age out, do not keep trusting the cold seed.
+        if (!verifiedExpanded || (!recentShort && lastRecorded_)) return 0.f;
+        return recentShort ? shortBudgetMs_ : kOpeningVerifiedExpandedMs;
     }
-    // Last usable app callback is no later than the OEM end, so keep 40ms
-    // from the shortest *callback* span, not merely the latest notification.
-    return std::clamp(shortestSpanMs_ - 40.f, kOpeningBaseMaxMs, kOpeningProvenMaxMs);
+    // Use the shortest of the last three qualified callback spans, with
+    // a margin of roughly three 120 Hz frames on the verified route.
+    const float shortest = *std::min_element(recentSpans_.begin(), recentSpans_.end());
+    const float margin = verifiedExpanded ? 24.f : 40.f;
+    return std::clamp(shortest - margin, kOpeningBaseMaxMs, kOpeningProvenMaxMs);
 }
 
 void OpenMotion::begin(const OpenMotionConfig& config, const OpenAnchor& anchor) {
@@ -177,7 +189,8 @@ FlightFrame OpenMotion::sample(float elapsedMs, float revealBudgetMs) const {
         const float revealMs = std::max(0.f, elapsedMs - lead);
         const float duration = revealBudgetMs > 0.f ? revealBudgetMs : durationMs() - lead;
         return sampleOpeningFunnel(config_, anchor_,
-                                   config_.openingRate.iosPhase(unit(revealMs / duration)),
+                                   config_.openingRate.iosPhase(unit(revealMs / duration),
+                                                                 config_.scale()),
                                    revealMs, duration);
     }
     const float screenWidth = config_.screenWidth;

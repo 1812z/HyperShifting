@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 
 #include "flight.h"
 #include "opening_rate.h"
@@ -53,8 +54,9 @@ public:
 private:
     int64_t lastRecorded_{};
     int64_t shortLeaseAt_{};
-    float shortestSpanMs_{};
-    unsigned samples_{};
+    float shortBudgetMs_{};
+    std::array<float, 3> recentSpans_{};
+    unsigned samples_{}, next_{};
 };
 
 // Where the island sits when the app starts to open. The card emerges from

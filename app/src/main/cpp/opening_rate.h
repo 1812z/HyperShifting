@@ -44,12 +44,17 @@ struct OpeningRate {
         return std::clamp(a + blend * d + s * (1.f - s) * ((1.f - s) * m0 - s * m1), a, b);
     }
 
-    float iosPhase(float t) const {
+    float iosPhase(float t, float durationScale = 1.f) const {
         const float u = remap(t);
         // Native reference pacing: ease into the pull, accelerate through
         // expansion, then decelerate at the screen edges. The editor is a
         // separate remap; the default editor preset leaves this curve intact.
-        return u + u * (1.f - u) * (.55f * (2.f * u - 1.f) + .16f);
+        const float p = u + u * (1.f - u) * (.55f * (2.f * u - 1.f) + .16f);
+        // At longer settings, avoid spending the extra time in an almost
+        // fullscreen pose. This monotone warp holds motion into the late phase
+        // without changing the path, its endpoints or the 1x setting.
+        const float slow = std::clamp(durationScale - 1.f, 0.f, 1.f);
+        return p - .50f * slow * p * (1.f - p);
     }
 };
 

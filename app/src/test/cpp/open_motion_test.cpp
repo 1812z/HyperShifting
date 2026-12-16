@@ -104,17 +104,27 @@ void checkFunnel() {
             assert(std::abs(seed.genie.topY - 96.f) < .01f);
             assert(std::abs(seed.genie.topCenterX - config.holeX) < .01f);
             assert(std::abs(seed.genie.topWidth - seed.genie.botWidth) < .01f);
-            const auto flare = motion.sample(lead + .32f * (duration - lead));
+            // Geometry tests compare physical phase independently of the clock.
+            const auto atDefaultPhaseTime = [&](float time) {
+                const float target = config.openingRate.iosPhase(time);
+                float lo = 0.f, hi = 1.f;
+                for (int i = 0; i < 24; ++i) {
+                    const float mid = .5f * (lo + hi);
+                    if (config.openingRate.iosPhase(mid, scale) < target) lo = mid;
+                    else hi = mid;
+                }
+                return motion.sample(lead + .5f * (lo + hi) * (duration - lead));
+            };
+            const auto flare = atDefaultPhaseTime(.32f);
             assert(flare.genie.active && flare.genie.opening && flare.genie.alpha == 1.f);
             assert(flare.genie.topWidth < .82f * flare.genie.botWidth);
             assert(flare.genie.topY > seed.genie.topY && flare.genie.botY > seed.genie.botY);
             assert(flare.genie.blurPx > 0.f && flare.blurRadius == 0 && flare.displayBlurRadius == 0);
-            const float reveal = duration - lead;
-            const auto middle = motion.sample(lead + .50f * reveal);
-            const auto late = motion.sample(lead + .75f * reveal);
-            const auto settle = motion.sample(lead + .96f * reveal);
-            const auto drop = motion.sample(lead + .16f * reveal);
-            const auto stretch = motion.sample(lead + .34f * reveal);
+            const auto middle = atDefaultPhaseTime(.50f);
+            const auto late = atDefaultPhaseTime(.75f);
+            const auto settle = atDefaultPhaseTime(.96f);
+            const auto drop = atDefaultPhaseTime(.16f);
+            const auto stretch = atDefaultPhaseTime(.34f);
             assert(drop.app.top > .13f * kHeight && drop.app.top < .16f * kHeight);
             assert(stretch.genie.botY > .74f * kHeight && stretch.genie.botY < .91f * kHeight);
             assert(middle.app.top < stretch.app.top && stretch.app.top < drop.app.top);
@@ -145,7 +155,7 @@ void checkFunnel() {
                 prev = f;
             }
             assert(crossfade);
-            const auto deepTilt = motion.sample(lead + .82f * reveal);
+            const auto deepTilt = atDefaultPhaseTime(.82f);
             assert(deepTilt.genie.active && deepTilt.genie.topWidth < deepTilt.genie.botWidth);
             assert(deepTilt.genie.alpha == 1.f);
             assert(!prev.genie.active && prev.app.alpha == 1.f && prev.blurRadius == 0);
@@ -382,7 +392,8 @@ void checkVerifiedLeaseBudget() {
     assert(motion.durationMs() == 615.f && budget == 425.f);
     const auto stillMoving = motion.sample(300.f, budget);
     assert(stillMoving.app.width < .65f * kWidth && stillMoving.genie.active);
-    assert(stillMoving.genie.botY > .73f * kHeight);
+    assert(stillMoving.genie.botY > .50f * kHeight);
+    assert(motion.sample(166.f + .75f * budget, budget).app.width < .95f * kWidth);
     const auto handoff = motion.sample(591.f, budget);
     assert(handoff.app.width == kWidth && !handoff.genie.active);
     config.provenLeashMs = 0.f;
@@ -394,7 +405,7 @@ void checkVerifiedLeaseBudget() {
     shortLease.endMs = 477.f;
     evidence.record(shortLease, 6 * second);
     assert(evidence.safeMs(6 * second) == 0.f);  // Revoke, don't train on it.
-    assert(evidence.safeMs(6 * second, true) == 0.f);
+    assert(evidence.safeMs(6 * second, true) == 446.f);
     evidence.record(first, 7 * second);
     assert(evidence.safeMs(7 * second) == 0.f);
     evidence.record(secondOpen, 8 * second);
@@ -405,7 +416,20 @@ void checkVerifiedLeaseBudget() {
     interruptedPose.terminalPose = false;
     evidence.record(interruptedPose, 10 * second);
     assert(evidence.safeMs(10 * second) == 611.f);
-    std::puts("OpenMotion passed per-process OEM leash proof, margin, expiry, revoke and scale");
+    OpenLeashEvidence variable;
+    auto recording = shortest;
+    recording.lastMs = 573.f;
+    recording.endMs = 580.f;
+    recording.frames = 70;
+    variable.record(recording, 1 * second);
+    assert(variable.safeMs(1 * second, true) == 549.f);
+    variable.record(first, 2 * second);
+    variable.record(secondOpen, 3 * second);
+    assert(variable.safeMs(3 * second, true) == 549.f);
+    variable.record(shortest, 4 * second);
+    assert(variable.safeMs(4 * second, true) == 624.f);
+    assert(variable.safeMs(4 * second, false) == 611.f);
+    std::puts("OpenMotion passed graded leash limits, expiry, recovery and visible 2x motion");
 }
 }  // namespace
 
