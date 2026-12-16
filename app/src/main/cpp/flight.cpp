@@ -262,6 +262,7 @@ void finishOpenLocked(const char* reason) {
     }
     if (gen) {
         noteOpenDiag(OpenDiag::EndSummary, openFlight.genieFrames, openFlight.liveFrames);
+        noteOpenCadenceEnd(gen);
         if (openDiagnosticEnabled()) {
             noteOpenDiag(OpenDiag::EndTiming, (end - openFlight.requested) / 1'000'000,
                          openFlight.frames);
@@ -777,7 +778,8 @@ bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth
     if (openFlight.config.cardTilt && openFlight.config.hasGather && remainingGather <= 0.f &&
         !openFlight.revealCommitted) {
         const auto prepared = openingGeniePreparation(generation);
-        const float limit = openingHoldLimitMs(openFlight.revealBudgetMs);
+        const float limit = openingHoldLimitMs(openFlight.revealBudgetMs,
+                                                    openFlight.config.openTriggerPercent > 0);
         const float waited = -remainingGather;
         if (prepared == OpeningGeniePreparation::Pending && waited < limit) {
             // Keep the app hidden for a short in-flight capture, not for a
@@ -852,7 +854,8 @@ bool shouldMaskRawOpeningLayer(uint64_t generation, int32_t layer) {
             : config.gatherStartNs ? config.gatherStartNs : openFlight.requested;
     return maskRawOpeningLayer(config.cardTilt, config.hasGather, openFlight.revealCommitted,
                                layer, gate.appLayerId, gate.elementLayerId, monotonicNanos(),
-                               anchor, config.gatherMs(), openingHoldLimitMs(openFlight.revealBudgetMs));
+                               anchor, config.gatherMs(), openingHoldLimitMs(
+                                       openFlight.revealBudgetMs, config.openTriggerPercent > 0));
 }
 
 void noteOpenGenieFrame(uint64_t generation, bool presented) {

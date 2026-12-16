@@ -36,16 +36,26 @@ enum class OpenDiag : uint8_t {
     TimingPlan,
     RawOpenMasked,
     OverlapPlan,
+    ProjectionFrames,
+    ProjectionWorker,
+    ProjectionLatch,
+    ProjectionStartup,
 };
+
+enum class OpenFrameStat { Fresh, Held, Drawn, Busy, Latched };
 
 #ifndef NDEBUG
 void initOpenDiagnostic(bool globalHome);
 bool openDiagnosticEnabled();
 void noteOpenDiag(OpenDiag phase, int a = 0, int b = 0);
+void noteOpenCadence(uint64_t generation, OpenFrameStat stat, int64_t latchNs = 0);
+void noteOpenCadenceEnd(uint64_t generation);
 #else
 inline void initOpenDiagnostic(bool) {}
 inline bool openDiagnosticEnabled() { return false; }
 inline void noteOpenDiag(OpenDiag, int = 0, int = 0) {}
+inline void noteOpenCadence(uint64_t, OpenFrameStat, int64_t = 0) {}
+inline void noteOpenCadenceEnd(uint64_t) {}
 #endif
 
 }  // namespace island

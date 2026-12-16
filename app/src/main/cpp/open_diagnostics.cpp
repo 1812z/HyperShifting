@@ -8,6 +8,8 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstdint>
+#include <algorithm>
+#include <mutex>
 #include <pthread.h>
 #include <fcntl.h>
 #include <time.h>
@@ -19,7 +21,7 @@ namespace {
 constexpr size_t kSize = 80;
 constexpr char kTemp[] = "hypershifting-open-native-v1.tmp";
 constexpr char kFinal[] = "hypershifting-open-native-v1.log";
-constexpr std::array<const char*, 30> kLabels{
+constexpr std::array<const char*, 34> kLabels{
     "native_entry", "backend_unsupported", "launcher_image_missing", "launcher_image_rejected",
     "hook_guard_rejected", "hooks_installed", "continue_open", "open_start",
     "reply_rejected", "pending_layer", "layer_claimed", "layer_expired",
@@ -27,8 +29,9 @@ constexpr std::array<const char*, 30> kLabels{
     "capture_queued", "capture_failed", "capture_texture_ready", "capture_blank",
     "host_unavailable", "genie_live_fallback", "end_timing", "stock_background_held",
     "live_self_blur", "reveal_pose", "near_fullscreen_pose", "timing_plan", "raw_open_masked", "overlap_plan",
+    "projection_frames", "projection_worker", "projection_latch", "projection_startup",
 };
-static_assert(kLabels.size() == static_cast<size_t>(OpenDiag::OverlapPlan) + 1);
+static_assert(kLabels.size() == static_cast<size_t>(OpenDiag::ProjectionStartup) + 1);
 
 struct Event {
     int64_t ns;
@@ -44,6 +47,15 @@ pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
 std::array<Event, kSize> ring{};
 uint64_t revision{};
+
+struct Cadence {
+    uint64_t generation{};
+    int fresh{}, held{}, drawn{}, busy{}, uniqueLatches{}, pendingLatches{};
+    int64_t lastLatch{}, longestGap{};
+    bool ended{};
+};
+std::mutex cadenceLock;
+std::array<Cadence, 8> cadences{};
 
 int64_t stamp() {
     timespec ts{};
@@ -141,6 +153,57 @@ void noteOpenDiag(OpenDiag phase, int a, int b) {
     ring[revision++ % kSize] = {ns, phase, a, b};
     pthread_cond_signal(&changed);
     pthread_mutex_unlock(&lock);
+}
+
+void noteOpenCadence(uint64_t generation, OpenFrameStat stat, int64_t latchNs) {
+    if (!openDiagnosticEnabled() || !generation) return;
+    Cadence output;
+    bool finalLatch = false;
+    {
+        std::lock_guard lock(cadenceLock);
+        auto& c = cadences[generation % cadences.size()];
+        if (c.generation > generation) return;
+        if (c.generation != generation) {
+            c = {};
+            c.generation = generation;
+        }
+        switch (stat) {
+            case OpenFrameStat::Fresh: ++c.fresh; ++c.pendingLatches; break;
+            case OpenFrameStat::Held: ++c.held; break;
+            case OpenFrameStat::Drawn: ++c.drawn; break;
+            case OpenFrameStat::Busy: ++c.busy; break;
+            case OpenFrameStat::Latched:
+                if (c.pendingLatches > 0) --c.pendingLatches;
+                if (latchNs > c.lastLatch) {
+                    if (c.lastLatch > 0) c.longestGap = std::max(c.longestGap, latchNs - c.lastLatch);
+                    c.lastLatch = latchNs;
+                    ++c.uniqueLatches;
+                }
+                finalLatch = c.ended && c.pendingLatches == 0;
+                if (finalLatch) output = c;
+                break;
+        }
+    }
+    if (finalLatch) {
+        noteOpenDiag(OpenDiag::ProjectionLatch, output.uniqueLatches,
+                     static_cast<int>(output.longestGap / 1000));
+    }
+}
+
+void noteOpenCadenceEnd(uint64_t generation) {
+    Cadence output;
+    {
+        std::lock_guard lock(cadenceLock);
+        auto& c = cadences[generation % cadences.size()];
+        if (c.generation != generation) return;
+        c.ended = true;
+        output = c;
+    }
+    noteOpenDiag(OpenDiag::ProjectionFrames, output.fresh, output.held);
+    noteOpenDiag(OpenDiag::ProjectionWorker, output.drawn, output.busy);
+    // Provisional at OEM end; a later callback can add the final tally.
+    noteOpenDiag(OpenDiag::ProjectionLatch, output.uniqueLatches,
+                 static_cast<int>(output.longestGap / 1000));
 }
 
 }  // namespace island

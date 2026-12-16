@@ -190,6 +190,8 @@ struct DisplayOverlayApi {
     using TxDeleteFn = void (*)(ASurfaceTransaction*);
     using TxApplyFn = void (*)(ASurfaceTransaction*);
     using TxSetBufferFn = void (*)(ASurfaceTransaction*, ASurfaceControl*, AHardwareBuffer*, int);
+    using TxSetOnCompleteFn = void (*)(ASurfaceTransaction*, void*, ASurfaceTransaction_OnComplete);
+    using TxLatchTimeFn = int64_t (*)(ASurfaceTransactionStats*);
     using TxSetBufferWithReleaseFn = void (*)(ASurfaceTransaction*, ASurfaceControl*,
             AHardwareBuffer*, int, void*, void (*)(void*, int));
     using TxSetVisibilityFn = void (*)(ASurfaceTransaction*, ASurfaceControl*,
@@ -236,6 +238,8 @@ struct DisplayOverlayApi {
     TxDeleteFn txDelete{};
     TxApplyFn txApply{};
     TxSetBufferFn txSetBuffer{};
+    TxSetOnCompleteFn txSetOnComplete{};
+    TxLatchTimeFn txLatchTime{};
     TxSetBufferWithReleaseFn txSetBufferWithRelease{};
     TxSetVisibilityFn txSetVisibility{};
     TxSetTransparencyFn txSetTransparency{};
@@ -477,6 +481,12 @@ bool loadDisplayOverlayApi(DisplayOverlayApi& out) {
         dynSym(android, "ASurfaceTransaction_setPosition", out.txSetPosition);
         dynSym(android, "ASurfaceTransaction_setCrop", out.txSetCrop);
         dynSym(android, "ASurfaceTransaction_setZOrder", out.txSetZOrder);
+#ifndef NDEBUG
+        out.txSetOnComplete = reinterpret_cast<DisplayOverlayApi::TxSetOnCompleteFn>(
+                dlsym(android, "ASurfaceTransaction_setOnComplete"));
+        out.txLatchTime = reinterpret_cast<DisplayOverlayApi::TxLatchTimeFn>(
+                dlsym(android, "ASurfaceTransactionStats_getLatchTime"));
+#endif
         out.txSetBufferWithRelease = reinterpret_cast<DisplayOverlayApi::TxSetBufferWithReleaseFn>(
                 dlsym(android, "ASurfaceTransaction_setBufferWithRelease"));
         dynSym(android, "ASurfaceTransaction_setBufferAlpha", out.txSetBufferAlpha);
@@ -960,6 +970,9 @@ public:
         if (!openingDecision_.allowsWarp(generation)) return;
         if (overlayVisible_ && visibleGen_ == generation) hideOverlayLocked(transaction);
         openingDecision_.chooseLive(generation);
+        noteOpenDiag(OpenDiag::ProjectionStartup,
+                    captureReadyGen_.load(std::memory_order_acquire) == generation,
+                    openingRejectedCaptureGen_.load(std::memory_order_acquire) == generation);
         noteOpenDiag(OpenDiag::GenieLiveFallback, 1);
     }
 
@@ -1062,6 +1075,7 @@ public:
                     !handoff && matchesOpeningPose(openingPresentedPose_, genie, screenWidth,
                                                   screenHeight,
                                                   (nowNs - openingPresentedNs_) / 1e6f, false))) {
+                noteOpenCadence(generation, OpenFrameStat::Held);
                 return true;
             }
             // Once the live surface is exposed, never switch back to warped
@@ -1113,6 +1127,21 @@ public:
         overlayVisible_ = true;
         visibleGen_ = generation;
         if (genie.opening) {
+#ifndef NDEBUG
+            if (openDiagnosticEnabled()) {
+                noteOpenCadence(generation, OpenFrameStat::Fresh);
+                if (display_.txSetOnComplete && display_.txLatchTime) {
+                    static const auto readLatch = display_.txLatchTime;
+                    auto* token = reinterpret_cast<void*>(static_cast<uintptr_t>(generation));
+                    display_.txSetOnComplete(nativeTx, token, [](void* opaque, ASurfaceTransactionStats* stats) {
+                        noteOpenCadence(reinterpret_cast<uintptr_t>(opaque), OpenFrameStat::Latched,
+                                        stats ? readLatch(stats) : 0);
+                    });
+                } else {
+                    noteOpenCadence(generation, OpenFrameStat::Latched, 0);
+                }
+            }
+#endif
             if (openingFirstGen_ != generation) {
                 // After submitting the first valid image at the configured
                 // initial setting, fade gently instead of catching up in one frame.
@@ -2031,7 +2060,10 @@ private:
             break;
         }
         // Dropping the projection is safer than overwriting an in-flight frame.
-        if (!available) return res;
+        if (!available) {
+            if (req.genie.opening) noteOpenCadence(req.generation, OpenFrameStat::Busy);
+            return res;
+        }
         SlotBuffer& slot = *available;
         if (slot.access) res.lease = std::make_unique<BufferLease>(slot.access);
 
@@ -2125,6 +2157,7 @@ private:
         res.ahb = slot.ahb;
         res.fenceFd = fenceFd;
         res.ok = true;
+        if (req.genie.opening) noteOpenCadence(req.generation, OpenFrameStat::Drawn);
         return res;
     }
 

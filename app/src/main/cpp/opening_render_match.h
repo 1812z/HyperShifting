@@ -19,9 +19,9 @@ inline float openingProjectionBlur(float desiredPx, float peakPx, bool hasPresen
     return desiredPx + (peakPx - desiredPx) * carry;
 }
 
-inline float openingHoldLimitMs(float revealBudgetMs) {
+inline float openingHoldLimitMs(float revealBudgetMs, bool earlyTrigger = false) {
     // Avoid compressing a short incoming sequence into a few wide jumps.
-    return std::clamp(revealBudgetMs - 112.f, 0.f, 36.f);
+    return std::clamp(revealBudgetMs - 112.f, 0.f, earlyTrigger ? 52.f : 36.f);
 }
 
 inline bool maskRawOpeningLayer(bool cardTilt, bool hasGather, bool revealCommitted,

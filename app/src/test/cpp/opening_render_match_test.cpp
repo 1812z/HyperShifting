@@ -23,6 +23,9 @@ int main() {
     assert(openingHoldLimitMs(85.f) == 0.f);
     assert(openingHoldLimitMs(125.f) == 13.f);
     assert(openingHoldLimitMs(230.f) == 36.f);
+    assert(openingHoldLimitMs(230.f, true) == 52.f);
+    assert(openingHoldLimitMs(125.f, true) == 13.f);
+    assert(openingHoldLimitMs(85.f, true) == 0.f);
     assert(openingProjectionLeadMs(8.33f) > 12.f);
     assert(openingProjectionLeadMs(16.67f) == 22.f);
     assert(openingProjectionLeadMs(2.f) == 8.f);
