@@ -134,11 +134,21 @@ struct LauncherSelection {
         }
     }
 
+    // Decide against the current request *before* the synchronous Binder call.
+    // Its reply can arrive after a different app has already started opening.
+    bool endsOpening(uint32_t code, const IslandRequest& identity) const {
+        if (code == kOpenEnd || (code == kFinish && identity.finishesOpen)) {
+            return !identity.length || opening.request.matches(identity);
+        }
+        return code == kOpenStart || code == kCloseStart || code == kInterrupt ||
+               code == kAppToRecent || code == kInterruptByHome || code == kContinueOpen;
+    }
+
     // Returns whether the previous flight and its pending Binder reply must end.
     bool begin(uint32_t code, const IslandRequest& identity, int64_t now, LauncherElement& element) {
         if (code == kOpenEnd || (code == kFinish && identity.finishesOpen)) {
             // A delayed open completion must not interrupt a newer close.
-            if (!identity.length || opening.request.matches(identity)) {
+            if (endsOpening(code, identity)) {
                 opening = {};
                 if (targets.mode == kOpening) targets = {};
             }

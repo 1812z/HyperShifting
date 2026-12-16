@@ -119,6 +119,11 @@ binder_status_t observeTransaction(AIBinder* binder, transaction_code_t code, AP
     uint64_t request{};
     {
         std::lock_guard<std::mutex> lock(gateLock);
+        if (selection.endsOpening(code, identity)) {
+            // Also invalidate an in-flight open reply, not a newer closing flight.
+            if (selection.opening.started && !selection.opening.confirmed) ++latestRequest;
+            endIslandOpen();
+        }
         if (selection.begin(code, identity, monotonicNanos(), element)) {
             request = ++latestRequest;
             endIslandFlight();
@@ -158,7 +163,6 @@ binder_status_t observeTransaction(AIBinder* binder, transaction_code_t code, AP
             sendIslandExpandSignal(binder, pkg, pkgLen, 1);
         }
     }
-    if (code == kOpenEnd) endIslandOpen();
     return result;
 }
 

@@ -120,6 +120,8 @@ struct OpenReplyV2 {
 static_assert(sizeof(OpenReplyV2) == 44);
 constexpr int32_t kOpenMagic = 0x4F50454E;
 constexpr int32_t kOpenFlagLog = 1 << 0;
+constexpr int32_t kOpenFlagNoCardTilt = 1 << 1;
+constexpr int32_t kOpenFlagHasGather = 1 << 2;
 
 bool readOpenConfig(const AParcel* parcel, OpenMotionConfig& config, bool& log) {
     if (!parcel) return false;
@@ -129,12 +131,15 @@ bool readOpenConfig(const AParcel* parcel, OpenMotionConfig& config, bool& log) 
     if (size >= lenV2 + 4) {
         OpenReplyV2 r{};
         if (AParcel_marshal(parcel, reinterpret_cast<uint8_t*>(&r), size - lenV2, lenV2) == STATUS_OK &&
-            r.magic == kOpenMagic && r.version == 2 && !(r.flags & ~kOpenFlagLog) &&
+            r.magic == kOpenMagic && r.version == 2 &&
+            !(r.flags & ~(kOpenFlagLog | kOpenFlagNoCardTilt | kOpenFlagHasGather)) &&
             r.screenWidth >= 320 && r.screenWidth < r.screenHeight && r.screenHeight <= 16384 &&
             r.timeScale >= 500 && r.timeScale <= 2000) {
             config.screenWidth = r.screenWidth;
             config.screenHeight = r.screenHeight;
             config.timeScale = r.timeScale / 1000.f;
+            config.cardTilt = !(r.flags & kOpenFlagNoCardTilt);
+            config.hasGather = (r.flags & kOpenFlagHasGather) != 0;
             if (r.cornerRadius > 0 && r.cornerRadius <= r.screenWidth / 2) {
                 config.screenCornerRadius = static_cast<float>(r.cornerRadius);
             }
@@ -170,6 +175,7 @@ void finishOpenLocked() {
     openActive.store(false, std::memory_order_release);
     openFlight = {};
     if (gen) {
+        clearGenieOverlay(gen);
         clearAppBlur(gen);
         clearFlightElementSurface(gen);
     }
@@ -542,13 +548,15 @@ bool startIslandOpen(const AParcel* reply, const LauncherElement& element) {
     OpenMotionConfig config{};
     bool log = false;
     if (!readOpenConfig(reply, config, log)) return false;
-    if (element.appLayerId < 0) return false;
+    if (element.appLayerId < 0 || element.appLayerId == element.layerId) return false;
+    DeferredRelease release;
     {
         std::lock_guard lock(stateLock);
+        finish("opening", release);
         finishOpenLocked();
         openFlight.config = config;
         openFlight.gate = {++sequence, element.layerId, element.appLayerId,
-                           config.screenWidth, config.screenHeight, false, false, log};
+                           config.screenWidth, config.screenHeight, false, config.cardTilt, log};
         openFlight.requested = monotonicNanos();
         openFlight.log = log;
         openActive.store(true, std::memory_order_release);
@@ -601,7 +609,10 @@ bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth
         }
         anchor.islandTop = sourceHeight * .020f;
         openFlight.motion.begin(openFlight.config, anchor);
-        openFlight.started = now;
+        // Count time already spent gathering, but never skip the first reveal
+        // when the app was cold and its first usable buffer arrived late.
+        const auto leadNs = static_cast<int64_t>(openFlight.config.gatherMs() * 1e6f);
+        openFlight.started = std::max(openFlight.requested, now - leadNs);
         if (openFlight.log) {
             __android_log_print(ANDROID_LOG_INFO, "IslandAnim",
                                 "Home open motion layer=%d native=%.0f,%.0f %.0fx%.0f r=%.0f a=%.2f "

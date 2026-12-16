@@ -58,6 +58,7 @@ final class IslandTransitionMotionHook {
     private final SystemUiIslandRuntime.Host host;
     private volatile boolean miniWindowAvailable;
     private final IslandMetaballRenderer renderer;
+    private final NotificationOpenGather notificationGather = new NotificationOpenGather();
     private final Object stateLock = new Object();
     private final List<XposedInterface.HookHandle> handles = new ArrayList<>();
     private final WeakHashMap<View, WindowState> windowStates = new WeakHashMap<>();
@@ -185,6 +186,7 @@ final class IslandTransitionMotionHook {
     }
 
     synchronized void detach() {
+        notificationGather.cancel();
         synchronized (stateLock) {
             pendingSingle = null;
             pendingSplitImpact = null;
@@ -334,17 +336,31 @@ final class IslandTransitionMotionHook {
         String eventName = chain.getArg(0) instanceof String s ? s : null;
         boolean freeform = Boolean.TRUE.equals(chain.getArg(1));
         boolean interrupted = Boolean.TRUE.equals(chain.getArg(2));
+        if (interrupted || "close_app_start".equals(eventName) || "open_app_error".equals(eventName)
+                || "open_app_timeout".equals(eventName) || "open_app_no_anim".equals(eventName)
+                || "close_to_expanded".equals(eventName)) {
+            notificationGather.cancel();
+        }
         if ("request_open_position".equals(eventName)) {
+            notificationGather.cancel();
             Object result = chain.proceed();
             if (!freeform && !interrupted && isFeatureEnabled()
                     && Looper.getMainLooper().isCurrentThread()
-                    && sym.mExpandedToHiddenAnimation != null) {
+                    && sym.mExpandedToHiddenAnimation != null
+                    && (!(chain.getArg(3) instanceof Bundle request) || !request.getBoolean("ignore"))) {
                 try {
                     if (getView.invoke(chain.getThisObject()) instanceof View windowView) {
                         latestWindow = new WeakReference<>(windowView);
                         Object expanded = sym.mGetCurrentExpandedState.invoke(windowView);
                         if (expanded instanceof View view
                                 && sym.mExpandedToHiddenAnimation.getParameterTypes()[0].isInstance(view)) {
+                            if (isOpenTiltEnabled() && sym.mGetPkgName != null
+                                    && sym.mGetPkgName.invoke(view) instanceof String pkg
+                                    && (!(chain.getArg(3) instanceof Bundle request)
+                                            || pkg.equals(request.getString("packageName", pkg)))
+                                    && prepareNotificationGather(sym, windowView, view, pkg)) {
+                                return result;
+                            }
                             Object delegate = sym.mGetAnimatorDelegate.invoke(view);
                             if (delegate != null) {
                                 lastExpandedHiddenView = new WeakReference<>(view);
@@ -423,6 +439,35 @@ final class IslandTransitionMotionHook {
         return result;
     }
 
+    private boolean prepareNotificationGather(PluginSymbols sym, View window, View owner, String pkg) {
+        try {
+            if (!(sym.mGetContainer.invoke(owner) instanceof View container)) return false;
+            PillRect visual = sym.splitApi.readBounds(sym, owner);
+            Object compactOwner = sym.mGetCurrentBigIslandState.invoke(window);
+            Rect compact = compactOwner instanceof View compactView && compactView != owner
+                    ? (Rect) sym.splitApi.bigRect.invoke(compactView, Boolean.TRUE) : null;
+            return notificationGather.prepare(window, owner, container, pkg, visual, compact,
+                    IslandPrefs.readOpenDurationScale(host.preferences()));
+        } catch (Throwable error) {
+            notificationGather.cancel();
+            host.log(Log.WARN, "Expanded notification gather unavailable", error);
+            return false;
+        }
+    }
+
+    NotificationOpenGather.Capture notificationGatherCapture() {
+        return notificationGather.preparedCapture();
+    }
+
+    void acceptNotificationGather(NotificationOpenGather.Capture capture) {
+        notificationGather.accept(capture);
+    }
+
+    private boolean isOpenTiltEnabled() {
+        SharedPreferences prefs = host.preferences();
+        return prefs != null && prefs.getBoolean(IslandPrefs.KEY_CARD_TILT, IslandPrefs.DEFAULT_CARD_TILT);
+    }
+
     private Object captureCloseRect(XposedInterface.Chain chain) throws Throwable {
         Object result = chain.proceed();
         ClosePosition query = closePosition.get();
@@ -480,6 +525,7 @@ final class IslandTransitionMotionHook {
                 pendingSingle = null;
                 pendingSplitImpact = null;
                 if (action == MotionEvent.ACTION_DOWN) {
+                    notificationGather.cancel();
                     if (splitLeadIn != null && splitLeadIn.window == chain.getThisObject()) {
                         splitLeadIn.finish();
                     }
@@ -497,9 +543,8 @@ final class IslandTransitionMotionHook {
     }
 
     /**
-     * The plugin calls updateAppExpandedStateWhenAnimStart at app_open_anim_start,
-     * which normally hides the expanded island instantly (expandedToHiddenNoAnim).
-     * Play the plugin's own ExpandedToHidden animation instead.
+     * Present a previously recorded expanded card while the original method commits Hidden.
+     * If recording is unsupported, keep the existing native collapse animation fallback.
      */
     private Object onUpdateAppExpandedStateWhenAnimStart(XposedInterface.Chain chain)
             throws Throwable {
@@ -507,6 +552,14 @@ final class IslandTransitionMotionHook {
         if (sym == null || !isFeatureEnabled() || !Looper.getMainLooper().isCurrentThread()
                 || !(chain.getArg(0) instanceof View view)) {
             return chain.proceed();
+        }
+        if (isOpenTiltEnabled() && notificationGather.onNativeOpen(view)) {
+            try {
+                return chain.proceed();
+            } catch (Throwable error) {
+                notificationGather.cancel();
+                throw error;
+            }
         }
         if (view == lastExpandedHiddenView.get()
                 && SystemClock.uptimeMillis() - lastExpandedHiddenAtMs < 600L) {
@@ -551,6 +604,12 @@ final class IslandTransitionMotionHook {
                 if (seed != null && ws.split == null && ws.single == null) {
                     seed.draw(canvas);
                 }
+            }
+            try {
+                notificationGather.draw(chain.getThisObject(), canvas);
+            } catch (Throwable error) {
+                notificationGather.cancel();
+                host.log(Log.WARN, "Expanded notification gather draw failed", error);
             }
         }
         return result;

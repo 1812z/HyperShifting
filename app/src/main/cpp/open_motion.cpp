@@ -47,6 +47,38 @@ float progress(float t) {
     return 1.f - rem * rem * rem * std::exp(-kOpenDecayK * u);
 }
 
+// The lower edge leads, then the neck catches up before the snapshot gives
+// way to the live surface. The live card always tracks the same bounding box
+// so a renderer/capture failure cannot leave a hole in the transition.
+FlightFrame sampleOpeningFunnel(const OpenMotionConfig& c, const OpenAnchor& anchor, float u) {
+    const float w = c.screenWidth;
+    const float h = c.screenHeight;
+    const float holeBottom = c.holeY + c.holeHeight * .5f;
+    const float start = holeBottom > 0.f ? std::clamp(holeBottom, .02f * h, .055f * h)
+                                         : std::clamp(anchor.islandTop, .02f * h, .045f * h);
+    const float fromX = c.holeX > 0.f ? c.holeX : (anchor.centerX > 0.f ? anchor.centerX : w * .5f);
+    const float expansion = 1.f - std::pow(1.f - smooth(0.f, 1.f, u), 2.f);
+    const float width = w * mix(.19f, 1.f, expansion);
+    const float height = mix(.036f * h, width * h / w, smooth(0.f, .35f, u));
+    const float top = (start + .033f * h * smooth(0.f, .24f, u)) * (1.f - expansion);
+    const float cx = mix(std::clamp(fromX, .4f * w, .6f * w), w * .5f, expansion);
+    const float screenCorner = c.screenCornerRadius > 0.f ? c.screenCornerRadius : .095f * w;
+    const float radius = std::min({width * .5f, height * .5f, mix(.085f * w, screenCorner, expansion)});
+    const float alpha = smooth(0.f, .115f, u);
+    const float blur = std::clamp(c.initialBlur * w * .022f, 0.f, 150.f) *
+                       (1.f - smooth(.035f, .64f, u));
+
+    FlightFrame out{};
+    out.app = {cx - .5f * width, top, width, height, radius, alpha, 0.f, 0.f, 0.f, 1.f, 0.f};
+    out.displayBlurRadius = static_cast<int>(std::round(blur));
+    out.blurRadius = static_cast<int>(std::round(std::min(150.f, blur * w / width)));
+    const float neck = mix(.19f * w, width, smooth(.12f, .66f, u));
+    const float fade = 1.f - smooth(.66f, .80f, u);
+    out.genie = {u < .80f, top, top + height, cx, neck, cx, width, radius, alpha * fade,
+                 0.f, 1.f, true, blur};
+    return out;
+}
+
 }  // namespace
 
 void OpenMotion::begin(const OpenMotionConfig& config, const OpenAnchor& anchor) {
@@ -59,6 +91,10 @@ float OpenMotion::durationMs() const {
 }
 
 FlightFrame OpenMotion::sample(float elapsedMs) const {
+    if (config_.cardTilt) {
+        const float lead = config_.gatherMs();
+        return sampleOpeningFunnel(config_, anchor_, unit((elapsedMs - lead) / (durationMs() - lead)));
+    }
     const float screenWidth = config_.screenWidth;
     const float screenHeight = config_.screenHeight;
     const float u = unit(elapsedMs / durationMs());

@@ -273,6 +273,7 @@ struct GlesApi {
 struct CaptureRequest {
     uint64_t generation{};
     void* layerHandle{};
+    bool opening{};
     int32_t srcWidth{};
     int32_t srcHeight{};
     int32_t fboWidth{};
@@ -542,6 +543,7 @@ uniform float uRadius;
 uniform float uAlpha;
 uniform float uCropTop;
 uniform float uCropH;
+uniform float uBlurPx;
 out vec4 fragColor;
 void main() {
     float H = max(uBotY - uTopY, 1.0);
@@ -567,7 +569,20 @@ void main() {
     float coverage = 1.0 - smoothstep(-0.6, 0.6, sdRaw * invScale);
     float texU = clamp(0.5 + dx / (2.0 * hw), 0.0, 1.0);
     float texV = clamp(uCropTop + v * uCropH, 0.0, 1.0);
-    vec4 texel = texture(uTex, vec2(texU, texV));
+    vec2 uv = vec2(texU, texV);
+    vec4 texel = texture(uTex, uv);
+    if (uBlurPx > 0.0) {
+        // Nine taps in source UVs. Keep the silhouette sharp while the
+        // image inside it clears; the hidden app's blur does not reach OES.
+        vec2 d = min(vec2(0.04), uBlurPx * vec2(0.5 / hw, uCropH / H) * 0.44);
+        vec2 x = vec2(d.x, 0.0);
+        vec2 y = vec2(0.0, d.y);
+        vec4 axial = texture(uTex, uv + x) + texture(uTex, uv - x)
+                   + texture(uTex, uv + y) + texture(uTex, uv - y);
+        vec4 corners = texture(uTex, uv + d) + texture(uTex, uv - d)
+                     + texture(uTex, uv + x - y) + texture(uTex, uv - x + y);
+        texel = (4.0 * texel + 2.0 * axial + corners) * 0.0625;
+    }
     fragColor = texel * (uAlpha * coverage);
 }
 )";
@@ -598,6 +613,7 @@ uniform float uRadius;
 uniform float uAlpha;
 uniform float uCropTop;
 uniform float uCropH;
+uniform float uBlurPx;
 void main() {
     float H = max(uBotY - uTopY, 1.0);
     float v = clamp((vScreenPos.y - uTopY) / H, 0.0, 1.0);
@@ -622,7 +638,20 @@ void main() {
     float coverage = 1.0 - smoothstep(-0.6, 0.6, sdRaw * invScale);
     float texU = clamp(0.5 + dx / (2.0 * hw), 0.0, 1.0);
     float texV = clamp(uCropTop + v * uCropH, 0.0, 1.0);
-    vec4 texel = texture2D(uTex, vec2(texU, texV));
+    vec2 uv = vec2(texU, texV);
+    vec4 texel = texture2D(uTex, uv);
+    if (uBlurPx > 0.0) {
+        // Nine taps in source UVs. Keep the silhouette sharp while the
+        // image inside it clears; the hidden app's blur does not reach OES.
+        vec2 d = min(vec2(0.04), uBlurPx * vec2(0.5 / hw, uCropH / H) * 0.44);
+        vec2 x = vec2(d.x, 0.0);
+        vec2 y = vec2(0.0, d.y);
+        vec4 axial = texture2D(uTex, uv + x) + texture2D(uTex, uv - x)
+                   + texture2D(uTex, uv + y) + texture2D(uTex, uv - y);
+        vec4 corners = texture2D(uTex, uv + d) + texture2D(uTex, uv - d)
+                     + texture2D(uTex, uv + x - y) + texture2D(uTex, uv - x + y);
+        texel = (4.0 * texel + 2.0 * axial + corners) * 0.0625;
+    }
     gl_FragColor = texel * (uAlpha * coverage);
 }
 )";
@@ -749,13 +778,13 @@ public:
     }
 
     void startCapture(uint64_t generation, const void* appSurface, float sourceWidth,
-                      float sourceHeight, float screenWidth, float screenHeight) {
+                      float sourceHeight, float screenWidth, float screenHeight, bool opening = false) {
         if (!ready_ || !appSurface || !(sourceWidth >= 1.f && sourceHeight >= 1.f &&
                                         screenWidth >= 1.f && screenHeight >= 1.f)) {
             return;
         }
         uint64_t expected = lastStartedGen_.load(std::memory_order_relaxed);
-        if (expected == generation) return;
+        if (expected >= generation) return;
         ASurfaceControl* nativeSc = display_.asNativeSurface(appSurface);
         if (!nativeSc) return;
         SpOut handleOut = gui_.getHandle(nativeSc);
@@ -770,7 +799,12 @@ public:
         void* staleHandle = nullptr;
         {
             std::lock_guard lock(stateLock_);
+            if (lastStartedGen_.load(std::memory_order_acquire) != generation) {
+                decStrongVbase(gui_, handlePtr, &handlePtr);
+                return;
+            }
             staleHandle = captureReq_.layerHandle;
+            captureReq_.opening = opening;
             captureReq_.generation = generation;
             captureReq_.layerHandle = handlePtr;
             captureReq_.srcWidth = static_cast<int32_t>(std::lround(sourceWidth));
@@ -790,11 +824,20 @@ public:
         if (!ready_ || !transaction || !appSurface || !genie.active) return false;
         if (lastStartedGen_.load(std::memory_order_acquire) != generation) {
             startCapture(generation, appSurface, sourceWidth, sourceHeight, screenWidth,
-                         screenHeight);
+                         screenHeight, genie.opening);
             return false;
         }
         if (captureReadyGen_.load(std::memory_order_acquire) != generation) {
             return false;
+        }
+
+        if (genie.opening) {
+            // Warm up the capture during gather. Do not swap a late texture
+            // into an already large live window, or latch an invisible buffer.
+            if (genie.alpha < .04f) return false;
+            std::lock_guard overlayLock(overlayLock_);
+            if (appFrame.width > .46f * screenWidth &&
+                (!overlayVisible_ || visibleGen_ != generation)) return false;
         }
 
         float cropTop = 0.f;
@@ -804,6 +847,7 @@ public:
         uint64_t seq = 0;
         {
             std::lock_guard lock(stateLock_);
+            if (captureReadyGen_.load(std::memory_order_acquire) != generation) return false;
             seq = ++renderSeq_;
             renderReq_.seq = seq;
             renderReq_.generation = generation;
@@ -812,8 +856,8 @@ public:
             renderReq_.cropH = cropH;
             renderReq_.pending = true;
             idleReleasePending_ = false;
-            standaloneGen_ = generation;
-            standaloneActive_ = true;
+            standaloneGen_ = genie.opening ? 0 : generation;
+            standaloneActive_ = !genie.opening;
             standaloneForce_ = false;
             lastHostRenderAt_ = std::chrono::steady_clock::now();
             nextStandaloneTick_ = lastHostRenderAt_ + std::chrono::milliseconds(16);
@@ -824,7 +868,7 @@ public:
         {
             std::unique_lock lock(stateLock_);
             const bool done = resultCv_.wait_for(lock, kRenderTimeout, [&] {
-                return renderRes_.seq >= seq || !renderReq_.pending;
+                return renderRes_.seq >= seq || (!genie.opening && !renderReq_.pending);
             });
             if (done && renderRes_.seq == seq && renderRes_.ok && renderRes_.ahb) {
                 res = renderRes_;
@@ -833,6 +877,11 @@ public:
         }
 
         std::lock_guard overlayLock(overlayLock_);
+        if (captureReadyGen_.load(std::memory_order_acquire) != generation ||
+            lastStartedGen_.load(std::memory_order_acquire) != generation) {
+            if (res.fenceFd >= 0) close(res.fenceFd);
+            return false;
+        }
         if (!res.ok) {
             if (res.fenceFd >= 0) close(res.fenceFd);
             return overlayVisible_ && visibleGen_ == generation;
@@ -842,7 +891,8 @@ public:
             return false;
         }
         refreshHostSurfaceLocked(generation, /*preferMainSurface=*/false);
-        if (display_.txReparent && !hostSurface_) {
+        if (display_.txReparent && (!hostSurface_ ||
+                                    (genie.opening && hostFetchedGen_ != generation))) {
             if (res.fenceFd >= 0) close(res.fenceFd);
             if (!loggedMissingHost_) {
                 loggedMissingHost_ = true;
@@ -1397,6 +1447,7 @@ private:
         uAlphaLoc_ = gles_.getUniformLocation(program_, "uAlpha");
         uCropTopLoc_ = gles_.getUniformLocation(program_, "uCropTop");
         uCropHLoc_ = gles_.getUniformLocation(program_, "uCropH");
+        uBlurPxLoc_ = gles_.getUniformLocation(program_, "uBlurPx");
         if (aPosLoc_ < 0 || uTexLoc_ < 0) return false;
 
         eglReady_ = true;
@@ -1512,7 +1563,7 @@ private:
     }
 
     void executeCapture(uint64_t generation, void* layerHandle, int32_t srcW, int32_t srcH,
-                        int32_t fboW, int32_t fboH) {
+                        int32_t fboW, int32_t fboH, bool opening) {
         releaseCaptureTexture();
         if (!initEglOnWorker() || !ensureOutputSlots(fboW, fboH)) {
             decStrongVbase(gui_, layerHandle, &layerHandle);
@@ -1544,7 +1595,9 @@ private:
         *reinterpret_cast<int32_t*>(raw + 0x40) = 0;
         raw[0x44] = 0;
         *reinterpret_cast<void**>(raw + 0xc8) = layerHandle;
-        raw[0xd0] = 0;
+        // LayerCaptureArgs.childrenOnly: the opening leash itself is initially
+        // hidden and cropped to pill size. Capture its children in local space.
+        raw[0xd0] = opening ? 1 : 0;
 
         ScreenCaptureResultsRaw results{};
         auto* r = results.data;
@@ -1706,11 +1759,22 @@ private:
             gles_.uniform1f(uAlphaLoc_, g.alpha);
             gles_.uniform1f(uCropTopLoc_, req.cropTop);
             gles_.uniform1f(uCropHLoc_, req.cropH);
+            gles_.uniform1f(uBlurPxLoc_, g.blurPx);
             gles_.enableVertexAttribArray(static_cast<GLuint>(aPosLoc_));
             gles_.vertexAttribPointer(static_cast<GLuint>(aPosLoc_), 2, GL_FLOAT, GL_FALSE, 0, quad);
             gles_.drawArrays(GL_TRIANGLE_STRIP, 0, 4);
             gles_.disableVertexAttribArray(static_cast<GLuint>(aPosLoc_));
-            if (!loggedDrawDiag_) {
+            if (g.opening && checkedOpeningGen_ != req.generation) {
+                // A cold launch may not have a drawable child yet. Validate
+                // coverage once on the worker; never hide the live app for
+                // an empty snapshot. Never collect/log opening pixel colors.
+                uint8_t pixel[4]{};
+                gles_.readPixels(newDirty.x + newDirty.w / 2, newDirty.y + newDirty.h / 2,
+                                 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+                checkedOpeningGen_ = req.generation;
+                openingDrawable_ = pixel[3] >= 128.f * g.alpha;
+            }
+            if (!g.opening && !loggedDrawDiag_) {
                 loggedDrawDiag_ = true;
                 const int cx = std::clamp(static_cast<int>(std::lround(0.5f * (g.topCenterX + g.botCenterX))),
                                           0, fboW - 1);
@@ -1728,6 +1792,7 @@ private:
         }
         slot.dirty = newDirty;
         gles_.bindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (g.opening && !openingDrawable_) return res;
 
         int fenceFd = -1;
         if (gles_.createSyncKhr && gles_.dupNativeFenceFd && gles_.destroySyncKhr) {
@@ -1803,7 +1868,7 @@ private:
             }
             if (cap.pending) {
                 executeCapture(cap.generation, cap.layerHandle, cap.srcWidth, cap.srcHeight,
-                               cap.fboWidth, cap.fboHeight);
+                               cap.fboWidth, cap.fboHeight, cap.opening);
             }
             if (ren.pending) {
                 RenderResult res = executeRender(ren);
@@ -1832,6 +1897,9 @@ private:
     std::mutex stateLock_;
     std::condition_variable workerCv_;
     std::condition_variable resultCv_;
+    // These two are private to the GL worker.
+    uint64_t checkedOpeningGen_{};
+    bool openingDrawable_{};
     std::atomic<uint64_t> lastStartedGen_{0};
     std::atomic<uint64_t> captureReadyGen_{0};
     std::atomic<int32_t> fboWidth_{0};
@@ -1891,7 +1959,7 @@ private:
     GLint uRadiusLoc_{-1};
     GLint uAlphaLoc_{-1};
     GLint uCropTopLoc_{-1};
-    GLint uCropHLoc_{-1};
+    GLint uCropHLoc_{-1}, uBlurPxLoc_{-1};
 
     AHardwareBuffer* capAhb_{nullptr};
     EGLImageKHR capImage_{EGL_NO_IMAGE_KHR};

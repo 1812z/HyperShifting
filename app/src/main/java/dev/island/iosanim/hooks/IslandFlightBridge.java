@@ -41,6 +41,8 @@ final class IslandFlightBridge {
     private static final int CONTINUE_OPEN = 69;
     private static final int OPEN_ANIM_START = 65;
     private static final int OPEN_ANIM_MAGIC = 0x4F50454E;
+    private static final int OPEN_NO_CARD_TILT = 1 << 1;
+    private static final int OPEN_HAS_GATHER = 1 << 2;
     private static final int EXPAND_TRIGGER = 0x00495345;
     private static final int EXPAND_MAGIC = 0x49534C45;
     private static final String ISLAND_CLOSE_FINISHED = "onDynamicPluginCallback_alreadyCloseAppEnd";
@@ -401,7 +403,8 @@ final class IslandFlightBridge {
                     && chain.getArg(2) instanceof Parcel reply) {
                 Context sysui = (Context) context.get(controller.invoke(proxy));
                 if (sysui != null && isSelectedHome(sysui, Binder.getCallingUid())) {
-                    appendOpenConfig(sysui, reply);
+                    appendOpenConfig(sysui, reply, (Parcel) chain.getArg(1),
+                            (int) chain.getArg(0) == OPEN_ANIM_START);
                 }
             }
         } catch (Throwable error) {
@@ -410,7 +413,8 @@ final class IslandFlightBridge {
         return result;
     }
 
-    private boolean appendOpenConfig(Context sysui, Parcel reply) {
+    private boolean appendOpenConfig(Context sysui, Parcel reply, Parcel request,
+            boolean openStart) {
         SharedPreferences prefs = host.preferences();
         if (prefs == null || !prefs.getBoolean(IslandPrefs.KEY_ENABLED, IslandPrefs.DEFAULT_ENABLED)) {
             return false;
@@ -442,6 +446,17 @@ final class IslandFlightBridge {
             }
         }
         int flags = prefs.getBoolean(IslandPrefs.KEY_LOGGING, IslandPrefs.DEFAULT_LOGGING) ? 1 : 0;
+        NotificationOpenGather.Capture gather = null;
+        if (!prefs.getBoolean(IslandPrefs.KEY_CARD_TILT, IslandPrefs.DEFAULT_CARD_TILT)) {
+            flags |= OPEN_NO_CARD_TILT;
+        } else if (openStart) {
+            // The native launcher reads the package/user tail for OpenStart, not ContinueOpen.
+            NotificationOpenGather.Capture candidate = transitionHook.notificationGatherCapture();
+            if (candidate != null && requestUserId(request, candidate.packageName) >= 0) {
+                gather = candidate;
+                flags |= OPEN_HAS_GATHER;
+            }
+        }
         int originalSize = reply.dataSize();
         try {
             reply.writeInt(OPEN_ANIM_MAGIC);
@@ -460,6 +475,7 @@ final class IslandFlightBridge {
             reply.setDataPosition(originalSize);
             throw failure;
         }
+        if (gather != null) transitionHook.acceptNotificationGather(gather);
         if ((flags & 1) != 0) {
             host.log(Log.INFO, "Home open target " + display.width() + "x" + display.height()
                     + " scale=" + duration + " corner=" + cornerRadius

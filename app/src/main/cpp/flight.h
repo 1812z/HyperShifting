@@ -27,6 +27,9 @@ struct GenieWarp {
     float botCenterX{}, botWidth{};
     float radius{}, alpha{};
     float cropAnchorY{}, stretchY{1.f};
+    // Only the reverse flight is driven exclusively by the launcher's frames.
+    bool opening{};
+    float blurPx{};
 };
 
 // Screen pixels before rotation about the center. cropAnchorY is the fraction

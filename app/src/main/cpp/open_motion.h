@@ -10,6 +10,13 @@ struct OpenMotionConfig {
     float initialBlur{1.f};
     float screenCornerRadius{};
     float holeX{}, holeY{}, holeWidth{}, holeHeight{};
+    bool cardTilt{};
+    bool hasGather{};
+
+    // Shared with SystemUI. Compact launches have no expanded notification to fold.
+    float gatherMs() const {
+        return cardTilt && hasGather ? 150.f * (timeScale > 0.f ? timeScale : 1.f) : 0.f;
+    }
 };
 
 // Where the island sits when the app starts to open. The card emerges from

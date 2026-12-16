@@ -320,8 +320,24 @@ bool applyIslandOpenParams(void* transaction, uint8_t* data) {
     FlightFrame output;
     if (!sampleIslandOpen(gate.generation, static_cast<uintptr_t>(layer.id), layer.sourceWidth,
                           layer.sourceHeight, layer.native, &output)) return false;
-    if (output.preserveAppTransform) return false;
+    FlightGate current;
+    if (output.preserveAppTransform || !activeIslandOpen(&current) ||
+        current.generation != gate.generation) return false;
     if (!writeLayer(transaction, data, layer, output.app, false)) return false;
+    if (gate.cardTilt && output.genie.active) {
+        const bool rendered = renderGenieOverlay(transaction, gate.generation, layer.surface,
+                                                 output.app, output.genie, layer.sourceWidth,
+                                                 layer.sourceHeight, gate.screenWidth,
+                                                 gate.screenHeight);
+        if (!activeIslandOpen(&current) || current.generation != gate.generation) {
+            clearGenieOverlay(transaction, gate.generation);
+            return true;
+        }
+        // Once both edges match, expose the live app under the fading capture.
+        if (rendered && output.genie.alpha >= output.app.alpha) write(data, kAlpha, 0.f);
+    } else if (gate.cardTilt) {
+        clearGenieOverlay(transaction, gate.generation);
+    }
     setAppBlur(transaction, layer.surface, layer.id, output.blurRadius, gate.generation,
                output.displayBlurRadius, layer.sourceWidth, layer.sourceHeight);
     return true;

@@ -113,6 +113,27 @@ void checkLateEnumeration() {
     expect(r.send(kCloseStart), 14241, true);
 }
 
+void checkOpeningLifetime() {
+    Replay r;
+    r.open();
+    IslandRequest wrongUser = clockApp;
+    wrongUser.userId = 42;
+    assert(!r.selection.endsOpening(kOpenEnd, wrongUser));
+    assert(!r.selection.endsOpening(kOpenEnd, musicApp));
+    assert(!r.selection.endsOpening(kCloseEnd, clockApp));
+    assert(!r.selection.endsOpening(kFinish, clockApp));
+    IslandRequest done = clockApp;
+    done.finishesOpen = true;
+    assert(r.selection.endsOpening(kFinish, done));
+    assert(r.selection.endsOpening(kOpenEnd, clockApp));
+    for (auto code : {kOpenStart, kCloseStart, kInterrupt, kAppToRecent,
+                      kInterruptByHome, kContinueOpen}) {
+        assert(r.selection.endsOpening(code, musicApp));
+    }
+    r.send(kOpenEnd, musicApp);
+    expect(r.send(kCloseStart), 14157, true);
+}
+
 void checkTransitions() {
     Replay r;
     IslandRequest finished = clockApp;
@@ -194,6 +215,7 @@ void rejectStaleOrUnrelatedLayers() {
 int main() {
     replayReversals();
     checkLateEnumeration();
+    checkOpeningLifetime();
     checkTransitions();
     rejectStaleOrUnrelatedLayers();
     std::puts("Launcher gate passed WM reversals, ordinary close, cancellation, identity and age checks");

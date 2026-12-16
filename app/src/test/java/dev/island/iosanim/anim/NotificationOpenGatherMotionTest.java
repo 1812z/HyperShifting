@@ -1,0 +1,37 @@
+package dev.island.iosanim.anim;
+
+import dev.island.iosanim.anim.IslandMetaballMath.PillRect;
+import org.junit.Test;
+import static org.junit.Assert.*;
+
+public class NotificationOpenGatherMotionTest {
+    private static final PillRect EXPANDED = new PillRect(50f, 72f, 950f, 390f, 28f, 1f);
+    private static final PillRect COMPACT = new PillRect(315f, 40f, 685f, 140f, 50f, 1f);
+
+    @Test public void gatherShrinksTowardTheActualCompactIsland() {
+        PillRect target = NotificationOpenGatherMotion.compactTarget(EXPANDED, COMPACT, 3f);
+        assertEquals(COMPACT.width(), target.width(), .001f);
+        assertEquals(COMPACT.centerX(), target.centerX(), .001f);
+        assertEquals(COMPACT.top, target.top, .001f);
+        float duration = NotificationOpenGatherMotion.durationMs(1f);
+        PillRect first = NotificationOpenGatherMotion.sample(EXPANDED, target, 0f, duration);
+        PillRect middle = NotificationOpenGatherMotion.sample(EXPANDED, target, duration / 2f, duration);
+        PillRect last = NotificationOpenGatherMotion.sample(EXPANDED, target, duration, duration);
+        assertEquals(EXPANDED.width(), first.width(), .001f);
+        assertTrue(middle.width() < first.width() && middle.width() > last.width());
+        assertTrue(middle.height() < first.height() && middle.height() > last.height());
+        assertEquals(1f, middle.alpha, .001f);
+        assertEquals(target.width(), last.width(), .001f);
+        assertEquals(0f, last.alpha, .001f);
+        assertEquals(225f, NotificationOpenGatherMotion.durationMs(1.5f), .001f);
+    }
+
+    @Test public void rejectsInvalidGeometryAndUsesSmallerCenteredFallback() {
+        assertNull(NotificationOpenGatherMotion.compactTarget(null, null, 3f));
+        assertNull(NotificationOpenGatherMotion.compactTarget(EXPANDED, null, Float.NaN));
+        PillRect target = NotificationOpenGatherMotion.compactTarget(EXPANDED, EXPANDED, 3f);
+        assertTrue(target.width() < EXPANDED.width());
+        assertTrue(target.height() < EXPANDED.height());
+        assertEquals(EXPANDED.centerX(), target.centerX(), .001f);
+    }
+}
