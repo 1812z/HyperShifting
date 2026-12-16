@@ -12,6 +12,7 @@ add_library(island_flight SHARED
     flight.cpp
     motion.cpp
     open_motion.cpp
+    open_diagnostics.cpp
 )
 target_compile_features(island_flight PRIVATE cxx_std_17)
 target_compile_options(island_flight PRIVATE

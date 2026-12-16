@@ -8,6 +8,8 @@
 #include <mutex>
 
 #include "flight.h"
+#include "open_diagnostics.h"
+#include "open_motion.h"
 #include "launcher_selection.h"
 #include "lsposed_hook_backend.h"
 
@@ -74,7 +76,21 @@ std::atomic<bool> enabled{false};
 std::mutex gateLock;
 LauncherSelection selection;
 uint64_t latestRequest{};
-std::atomic<int64_t> lastContinueOpenNs{};
+ContinueOpenWitness continueOpen;
+uint64_t boundLateRequest{};
+struct PendingOpen {
+    OpenMotionConfig config;
+    uint64_t request{};
+    int64_t acceptedNs{};
+    bool log{};
+};
+PendingOpen pendingOpen;
+std::atomic<bool> openAwaitingLayer{false};
+
+void clearPendingOpenLocked() {
+    pendingOpen = {};
+    openAwaitingLayer.store(false, std::memory_order_release);
+}
 
 bool observeTarget(const void* target) {
     const bool element = imports.isElement(target);
@@ -90,6 +106,11 @@ bool observeTarget(const void* target) {
     if (layer >= 0) {
         std::lock_guard<std::mutex> lock(gateLock);
         selection.observe(element, layer, task, mode, activityType, monotonicNanos());
+        if (boundLateRequest && boundLateRequest == latestRequest && selection.lateOpening.rejected) {
+            boundLateRequest = 0;
+            noteOpenDiag(OpenDiag::LayerExpired, 2);
+            endIslandOpen("late_layer_ambiguous");
+        }
     }
     return element;
 }
@@ -110,32 +131,58 @@ binder_status_t observeTransaction(AIBinder* binder, transaction_code_t code, AP
     }
 
     IslandRequest identity;
-    if (code == kCloseStart || code == kOpenStart || code == kFinish || code == kOpenEnd) {
+    if (code == kCloseStart || code == kContinueOpen || code == kOpenStart ||
+        code == kFinish || code == kOpenEnd) {
         identity = readRequest(in ? *in : nullptr);
     }
-    if (code == kContinueOpen) lastContinueOpenNs.store(monotonicNanos(), std::memory_order_release);
     LauncherElement element;
     LauncherElement openElement;
     uint64_t request{};
+    bool continued = false;
+    bool continueIdentityVerified = false;
     {
         std::lock_guard<std::mutex> lock(gateLock);
+        const int64_t now = monotonicNanos();
+        if (code == kOpenStart) {
+            continued = continueOpen.matches(latestRequest, identity, now);
+            continueIdentityVerified = continued && continueOpen.identity.matches(identity);
+        }
         if (selection.endsOpening(code, identity)) {
+            clearPendingOpenLocked();
+            boundLateRequest = 0;
             // Also invalidate an in-flight open reply, not a newer closing flight.
             if (selection.opening.started && !selection.opening.confirmed) ++latestRequest;
             endIslandOpen(code == kOpenEnd ? "oem_open_end" :
                           code == kFinish ? "oem_finish" : "superseded");
         }
-        if (selection.begin(code, identity, monotonicNanos(), element)) {
+        if (selection.begin(code, identity, now, element)) {
             request = ++latestRequest;
+            clearPendingOpenLocked();
+            continueOpen = {};
+            if (code == kContinueOpen) {
+                continueOpen = {identity, request, now};
+                noteOpenDiag(OpenDiag::ContinueOpen, 1, identity.length > 0);
+            }
             endIslandFlight();
         }
-        if (code == kOpenStart) openElement = selection.opening.ids;
+        if (code == kOpenStart) {
+            openElement = selection.opening.ids;
+            noteOpenDiag(OpenDiag::OpenStart, continued, openElement.appLayerId >= 0);
+        }
     }
     // Do not hold our lock across a synchronous call into SystemUI. An older
     // reply may arrive after an interrupt, an open, or a second close.
     const binder_status_t result = imports.transact(binder, code, in, out, flags);
-    if ((code == kCloseStart || code == kOpenStart) && !(flags & FLAG_ONEWAY) &&
-        result == STATUS_OK && out && *out) {
+    if (code == kContinueOpen && result != STATUS_OK) {
+        std::lock_guard<std::mutex> lock(gateLock);
+        if (request && latestRequest == request) {
+            continueOpen.failed(request);
+            noteOpenDiag(OpenDiag::ContinueOpen, 0);
+        }
+    }
+    const bool synchronousReply = !(flags & FLAG_ONEWAY) && result == STATUS_OK && out && *out;
+    if (code == kOpenStart && !synchronousReply) noteOpenDiag(OpenDiag::ReplyRejected, 1);
+    if ((code == kCloseStart || code == kOpenStart) && synchronousReply) {
         char pkg[256]{};
         uint32_t pkgLen = 0;
         if (code == kCloseStart && identity.length > 0 && identity.length <= 255) {
@@ -153,11 +200,31 @@ binder_status_t observeTransaction(AIBinder* binder, transaction_code_t code, AP
                     shouldFallback = !startIslandFlight(*out, element, binder, pkg, pkgLen);
                 } else {
                     selection.opening.confirmed = true;
-                    const int64_t continued = lastContinueOpenNs.exchange(0, std::memory_order_acq_rel);
-                    if (continued != 0 && monotonicNanos() - continued <= 2'000'000'000LL) {
-                        startIslandOpen(*out, openElement);
+                    OpenMotionConfig config{};
+                    bool log = false;
+                    if (continued && parseIslandOpen(*out, config, log)) {
+                        const int64_t accepted = monotonicNanos();
+                        if (openElement.appLayerId >= 0 && !selection.opening.taskChanged &&
+                            selection.opening.ids.appLayerId == openElement.appLayerId) {
+                            noteOpenDiag(OpenDiag::LayerClaimed, 0);
+                            startIslandOpen(config, log, openElement, accepted);
+                        } else if (openElement.appLayerId < 0 && continueIdentityVerified &&
+                                   selection.opening.request.matches(identity) &&
+                                   selection.lateOpening.live(accepted)) {
+                            // Copy only parsed motion fields; the reply Parcel remains
+                            // owned by Home and can disappear immediately after return.
+                            pendingOpen = {config, request, accepted, log};
+                            openAwaitingLayer.store(true, std::memory_order_release);
+                            noteOpenDiag(OpenDiag::PendingLayer, 1, kLateOpenLayerNs / 1'000'000);
+                        } else {
+                            noteOpenDiag(OpenDiag::ReplyRejected, 4); // invalid target/request
+                        }
+                    } else {
+                        noteOpenDiag(OpenDiag::ReplyRejected, continued ? 3 : 2);
                     }
                 }
+            } else if (code == kOpenStart) {
+                noteOpenDiag(OpenDiag::ReplyRejected, 5); // superseded while in Binder
             }
         }
         if (shouldFallback && pkgLen > 0) {
@@ -180,6 +247,27 @@ bool resolveImport(NativeSymbolResolver* resolver, const char* name, Function& o
 }
 
 }  // namespace
+
+void tryBindPendingIslandOpen() {
+    if (!openAwaitingLayer.load(std::memory_order_acquire)) return;
+    std::lock_guard<std::mutex> lock(gateLock);
+    if (!pendingOpen.request) return;
+    const int64_t now = monotonicNanos();
+    if (pendingOpen.request != latestRequest || !selection.opening.confirmed ||
+        !selection.lateOpening.live(now)) {
+        noteOpenDiag(OpenDiag::LayerExpired, selection.lateOpening.rejected ? 2 : 1);
+        clearPendingOpenLocked();
+        return;
+    }
+    const LauncherElement ids = selection.lateOpening.select(now);
+    if (ids.appLayerId < 0) return;
+    const PendingOpen accepted = pendingOpen;
+    clearPendingOpenLocked();
+    if (startIslandOpen(accepted.config, accepted.log, ids, accepted.acceptedNs)) {
+        boundLateRequest = accepted.request;
+        noteOpenDiag(OpenDiag::LayerClaimed, 1, (now - accepted.acceptedNs) / 1'000'000);
+    }
+}
 
 bool installLauncherGate(uint8_t* base) {
     if (!base) return false;

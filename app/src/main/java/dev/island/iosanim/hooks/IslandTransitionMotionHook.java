@@ -30,6 +30,9 @@ import dev.island.iosanim.anim.NotificationOpenGatherMotion;
 import dev.island.iosanim.config.IslandPrefs;
 import io.github.libxposed.api.XposedInterface;
 
+import static dev.island.iosanim.hooks.SystemUiOpenTrace.Stage.*;
+import static dev.island.iosanim.hooks.SystemUiOpenTrace.note;
+
 /** Only overrides the rendered frames of a paired compact-island split. */
 final class IslandTransitionMotionHook {
 
@@ -130,6 +133,9 @@ final class IslandTransitionMotionHook {
                     installed.add(host.api().hook(resolved.mUpdateAppExpandedStateWhenAnimStart)
                             .setId("island_expanded_hidden_anim")
                             .intercept(this::onUpdateAppExpandedStateWhenAnimStart));
+                    note(PLUGIN_TRANSITION_BOUND);
+                } else {
+                    note(PLUGIN_TRANSITION_BIND_FAILED);
                 }
             } catch (Throwable error) {
                 for (XposedInterface.HookHandle handle : installed) {
@@ -149,6 +155,7 @@ final class IslandTransitionMotionHook {
                         String.class, boolean.class, boolean.class, Bundle.class);
                 installed.add(host.api().hook(event).setId("island_main_target")
                         .intercept(chain -> onWindowEvent(chain, resolved, getView, getApps)));
+                note(PLUGIN_POSITION_BOUND);
                 host.log(Log.INFO, "Plugin main island flight target installed", null);
                 Method getCloseRect = PluginSymbols.optionalMethod(controller,
                         "getAppCloseRealIslandRect$miui_dynamicisland_release",
@@ -159,6 +166,7 @@ final class IslandTransitionMotionHook {
                             .intercept(this::captureCloseRect));
                 }
             } catch (Throwable error) {
+                note(PLUGIN_POSITION_BIND_FAILED);
                 host.log(Log.WARN, "Island flight target unavailable", error);
             }
             try {
@@ -182,6 +190,7 @@ final class IslandTransitionMotionHook {
         } catch (Throwable error) {
             symbols = null;
             hookedLoader = new WeakReference<>(null);
+            note(PLUGIN_TRANSITION_BIND_FAILED);
             host.log(Log.WARN, "Plugin transition & metaball hooks unavailable", error);
         }
     }
@@ -343,14 +352,20 @@ final class IslandTransitionMotionHook {
             notificationGather.cancel();
         }
         if ("request_open_position".equals(eventName)) {
+            note(PLUGIN_POSITION_REQUEST);
             notificationGather.cancel();
             Object result = chain.proceed();
-            if (!freeform && !interrupted && isFeatureEnabled()
-                    && Looper.getMainLooper().isCurrentThread()
-                    && sym.mExpandedToHiddenAnimation != null
-                    && (!(chain.getArg(3) instanceof Bundle request) || !request.getBoolean("ignore"))) {
+            if (freeform) note(POSITION_FREEFORM);
+            else if (interrupted) note(POSITION_INTERRUPTED);
+            else if (!isFeatureEnabled()) note(POSITION_FEATURE_OFF);
+            else if (!Looper.getMainLooper().isCurrentThread()) note(POSITION_NOT_MAIN);
+            else if (sym.mExpandedToHiddenAnimation == null) note(POSITION_METHOD_MISSING);
+            else if (chain.getArg(3) instanceof Bundle request && request.getBoolean("ignore")) {
+                note(POSITION_IGNORED);
+            } else {
                 try {
                     if (getView.invoke(chain.getThisObject()) instanceof View windowView) {
+                        SystemUiOpenTrace.bind(windowView.getContext());
                         latestWindow = new WeakReference<>(windowView);
                         Object expanded = sym.mGetCurrentExpandedState.invoke(windowView);
                         if (expanded instanceof View view
@@ -359,7 +374,10 @@ final class IslandTransitionMotionHook {
                                     && sym.mGetPkgName.invoke(view) instanceof String pkg
                                     && (!(chain.getArg(3) instanceof Bundle request)
                                             || pkg.equals(request.getString("packageName", pkg)))) {
-                                prepareNotificationGather(sym, windowView, view, pkg);
+                                note(prepareNotificationGather(sym, windowView, view, pkg)
+                                        ? GATHER_PREPARED : GATHER_UNAVAILABLE);
+                            } else {
+                                note(GATHER_UNAVAILABLE);
                             }
                             Object delegate = sym.mGetAnimatorDelegate.invoke(view);
                             if (delegate != null) {
@@ -369,13 +387,20 @@ final class IslandTransitionMotionHook {
                                 lastExpandedHiddenView = new WeakReference<>(view);
                                 lastExpandedHiddenAtMs = SystemClock.uptimeMillis();
                                 sym.mExpandedToHiddenAnimation.invoke(delegate, view, false);
+                                note(NATIVE_COLLAPSE);
                                 host.log(Log.INFO, "Island expand: native animated collapse before open", null);
                             } else {
+                                note(POSITION_DELEGATE_MISSING);
                                 notificationGather.cancel();
                             }
+                        } else {
+                            note(POSITION_EXPANDED_MISSING);
                         }
+                    } else {
+                        note(POSITION_WINDOW_MISSING);
                     }
                 } catch (Throwable error) {
+                    note(NATIVE_COLLAPSE_FAILED);
                     notificationGather.cancel();
                     lastExpandedHiddenView = new WeakReference<>(null);
                     lastExpandedHiddenAtMs = 0L;
@@ -556,16 +581,21 @@ final class IslandTransitionMotionHook {
      */
     private Object onUpdateAppExpandedStateWhenAnimStart(XposedInterface.Chain chain)
             throws Throwable {
+        note(APP_OPEN_HOOK);
+        if (chain.getArg(0) instanceof View contextView) SystemUiOpenTrace.bind(contextView.getContext());
         PluginSymbols sym = symbols;
         if (sym == null || !isFeatureEnabled() || !Looper.getMainLooper().isCurrentThread()
                 || !(chain.getArg(0) instanceof View view)) {
+            note(APP_OPEN_ORIGINAL);
             return chain.proceed();
         }
         if (view == lastExpandedHiddenView.get()
                 && SystemClock.uptimeMillis() - lastExpandedHiddenAtMs < 600L) {
+            note(APP_OPEN_KEEP_COLLAPSE);
             return null;
         }
         if (isOpenTiltEnabled() && notificationGather.onNativeOpen(view)) {
+            note(APP_OPEN_GATHER);
             try {
                 return chain.proceed();
             } catch (Throwable error) {
@@ -579,12 +609,15 @@ final class IslandTransitionMotionHook {
                 lastExpandedHiddenView = new WeakReference<>(view);
                 lastExpandedHiddenAtMs = SystemClock.uptimeMillis();
                 sym.mExpandedToHiddenAnimation.invoke(delegate, view, false);
+                note(APP_OPEN_FALLBACK_COLLAPSE);
                 host.log(Log.INFO, "Island expand: system expandedToHiddenAnimation", null);
                 return null;
             }
         } catch (Throwable error) {
+            note(APP_OPEN_FALLBACK_FAILED);
             host.log(Log.WARN, "Island expanded-hidden animation failed", error);
         }
+        note(APP_OPEN_ORIGINAL);
         return chain.proceed();
     }
 

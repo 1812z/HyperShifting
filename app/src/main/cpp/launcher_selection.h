@@ -24,6 +24,7 @@ constexpr int32_t kClosing = 1;
 constexpr int64_t kBatchGapNs = 100'000'000;
 constexpr int64_t kMaxTargetAgeNs = 750'000'000;
 constexpr int64_t kMaxOpenAgeNs = 2'000'000'000;
+constexpr int64_t kLateOpenLayerNs = 140'000'000;
 
 struct IslandRequest {
     char16_t package[256]{};
@@ -34,6 +35,24 @@ struct IslandRequest {
     bool matches(const IslandRequest& other) const {
         return length && length == other.length && userId == other.userId &&
                std::memcmp(package, other.package, length * sizeof(char16_t)) == 0;
+    }
+};
+
+// Record at ContinueOpen entry: its OEM implementation may start another
+// thread's synchronous OpenStart before this transaction returns.
+struct ContinueOpenWitness {
+    IslandRequest identity;
+    uint64_t request{};
+    int64_t beganNs{};
+
+    bool matches(uint64_t latest, const IslandRequest& opening, int64_t now) const {
+        if (!request || request != latest || beganNs <= 0 || now < beganNs ||
+            now - beganNs > kMaxOpenAgeNs) return false;
+        return !identity.length || !opening.length || identity.matches(opening);
+    }
+
+    void failed(uint64_t rejected) {
+        if (request == rejected) *this = {};
     }
 };
 
@@ -102,14 +121,49 @@ struct Opening {
     }
 };
 
+// Separate from the reversal cache: late binding may only use a fresh,
+// unique standard opening layer observed after this specific request.
+struct LateOpenLayer {
+    LauncherElement ids;
+    int64_t started{};
+    int32_t task{-1};
+    bool rejected{};
+
+    bool live(int64_t now) const {
+        return started > 0 && now >= started && now - started <= kLateOpenLayerNs && !rejected;
+    }
+
+    void observe(bool element, int32_t layer, int32_t taskId, int32_t mode, int64_t now) {
+        if (!live(now)) return;
+        if (!element && (mode != kOpening || (task >= 0 && task != taskId))) {
+            rejected = true;
+            return;
+        }
+        if (!element) task = taskId;
+        int32_t& slot = element ? ids.layerId : ids.appLayerId;
+        if (slot >= 0 && slot != layer) {
+            rejected = true;
+            return;
+        }
+        slot = layer;
+        if (ids.layerId == ids.appLayerId) rejected = true;
+    }
+
+    LauncherElement select(int64_t now) const {
+        return live(now) && task > 0 && ids.appLayerId >= 0 ? ids : LauncherElement{};
+    }
+};
+
 struct LauncherSelection {
     TargetBatch targets;
     Opening opening;
+    LateOpenLayer lateOpening;
 
     void observe(bool element, int32_t layer, int32_t task, int32_t mode, int32_t activityType,
                  int64_t now) {
         if (!element && (activityType != kStandard || task <= 0 ||
                          (mode != kClosing && mode != kOpening))) return;
+        lateOpening.observe(element, layer, task, mode, now);
         targets.observe(element, layer, task, mode, now);
         if (!opening.request.length || targets.taskId < 0) return;
         if (opening.taskId >= 0 && opening.taskId != targets.taskId) {
@@ -150,16 +204,20 @@ struct LauncherSelection {
             // A delayed open completion must not interrupt a newer close.
             if (endsOpening(code, identity)) {
                 opening = {};
+                lateOpening = {};
                 if (targets.mode == kOpening) targets = {};
             }
             return false;
         }
         if (code == kCloseStart) element = opening.close(targets, identity, now);
         opening = {};
+        lateOpening = {};
         if (code == kOpenStart) {
             const LauncherElement ids = targets.select(now, kOpening);
             const bool observed = ids.appLayerId >= 0;
             opening = {identity, ids, observed ? targets.taskId : -1, observed ? targets.firstSeenNs : now};
+            if (identity.length && !observed && targets.ids.appLayerId < 0 &&
+                !targets.ambiguousApp && !targets.ambiguousElement) lateOpening.started = now;
         }
         targets = {};
         return true;

@@ -121,9 +121,11 @@ public final class SystemUiIslandRuntime {
             try {
                 IslandFlightBridge bridge = new IslandFlightBridge(host, classLoader);
                 bridge.setMiniWindowAvailable(miniWindow != null);
+                SystemUiOpenTrace.note(SystemUiOpenTrace.Stage.BRIDGE_BOUND);
                 host.log(Log.INFO, "Home flight bridge installed", null);
                 return true;
             } catch (Throwable error) {
+                SystemUiOpenTrace.note(SystemUiOpenTrace.Stage.BRIDGE_BIND_FAILED);
                 host.log(Log.WARN, "Home flight bridge unavailable", error);
                 return miniWindow != null;
             }

@@ -13,5 +13,6 @@ struct LauncherElement {
 };
 
 bool installLauncherGate(uint8_t* base);
+void tryBindPendingIslandOpen();
 
 }  // namespace island

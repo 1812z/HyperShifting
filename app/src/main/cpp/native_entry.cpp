@@ -3,6 +3,7 @@
 #include "flight.h"
 #include "frame_hook.h"
 #include "launcher_gate.h"
+#include "open_diagnostics.h"
 #include "lsposed_hook_backend.h"
 
 #include <android/log.h>
@@ -22,6 +23,7 @@ constexpr char kRuntime[] = "libhyper_os_flutter.so";
 constexpr char kSpawner[] = "/system_ext/bin/hyos_spawner";
 std::atomic<bool> installationAttempted{false};
 std::atomic<pid_t> launcherPid{0};
+std::atomic<bool> launcherIsGlobal{false};
 
 bool isHyosProcess() {
     char path[128];
@@ -52,28 +54,44 @@ static_assert(isHomeImage("/data/app/~~id/com.mi.android.globallauncher-id/"
 static_assert(isHomeImage("/product/priv-app/MiuiHome/MiuiHome.apk!/lib/arm64-v8a/libapp_launcher.so"));
 static_assert(!isHomeImage("/data/app/~~id/com.miui.home.other-id/base.apk!/lib/arm64-v8a/libapp_launcher.so"));
 
+void initDiagnosticsForHome() {
+    if (inLauncherProcess()) {
+        initOpenDiagnostic(launcherIsGlobal.load(std::memory_order_relaxed));
+    }
+}
+
 void installIfLoaded() {
+    initDiagnosticsForHome();
     if (installationAttempted.load(std::memory_order_acquire)) return;
     // The LSPosed callback can precede or follow both of these mappings. Resolve
     // only the unique mapped launcher image, including an APK-backed preload.
     NativeSymbolResolver* resolver = NewNativeSymbolResolver(kLauncher, nullptr);
-    if (!resolver) return;
+    if (!resolver) {
+        noteOpenDiag(OpenDiag::LauncherImageMissing);
+        return;
+    }
     void* entry = LookupNativeSymbol(resolver, "app_entry_point", false, nullptr);
     auto* base = static_cast<uint8_t*>(GetNativeBaseAddress(resolver));
     FreeNativeSymbolResolver(resolver);
     Dl_info image{};
     if (!entry || !dladdr(entry, &image) || !image.dli_fname || image.dli_fbase != base ||
         !isHomeImage(image.dli_fname)) {
+        noteOpenDiag(OpenDiag::LauncherImageRejected);
         __android_log_print(ANDROID_LOG_WARN, "IslandAnim", "Unsupported launcher image");
         return;
     }
-    if (!EnsureLsposedMadviseGuard()) return;
+    if (!EnsureLsposedMadviseGuard()) {
+        noteOpenDiag(OpenDiag::HookGuardRejected);
+        return;
+    }
     if (installationAttempted.exchange(true, std::memory_order_acq_rel)) return;
     // The observer stays dormant until the complete transaction gate is in place.
     const bool frames = installFrameHook(base);
     const bool gate = frames && installLauncherGate(base);
     const bool blur = gate && initAppBlur();
     const bool genie = gate && initGenieRenderer();
+    noteOpenDiag(OpenDiag::HooksInstalled, (frames ? 1 : 0) | (gate ? 2 : 0),
+                 (blur ? 1 : 0) | (genie ? 2 : 0));
     __android_log_print(gate ? ANDROID_LOG_INFO : ANDROID_LOG_WARN, "IslandAnim",
                         "Home native hooks: frame=%d gate=%d blur=%d displayBlur=%d genie=%d",
                         frames, gate, blur, hasDisplayBlur(), genie);
@@ -104,6 +122,8 @@ bool inLauncherProcess() {
         (strcmp(name, "com.miui.home") && strcmp(name, "com.mi.android.globallauncher"))) {
         return false;
     }
+    launcherIsGlobal.store(strcmp(name, "com.mi.android.globallauncher") == 0,
+                           std::memory_order_relaxed);
     launcherPid.store(pid, std::memory_order_release);
     return true;
 }
@@ -112,7 +132,13 @@ bool inLauncherProcess() {
 
 extern "C" __attribute__((visibility("default")))
 NativeOnModuleLoaded native_init(const NativeAPIEntries* entries) {
-    if (!island::isHyosProcess() || !InitializeLsposedHookBackend(entries)) return nullptr;
+    island::initDiagnosticsForHome();
+    const bool hyos = island::isHyosProcess();
+    if (!hyos || !InitializeLsposedHookBackend(entries)) {
+        island::noteOpenDiag(island::OpenDiag::BackendUnsupported, hyos ? 1 : 0);
+        return nullptr;
+    }
+    island::noteOpenDiag(island::OpenDiag::NativeEntry);
     __android_log_print(ANDROID_LOG_INFO, "IslandAnim", "HYOS native entry initialized");
     island::installIfLoaded();
     return island::onLoaded;

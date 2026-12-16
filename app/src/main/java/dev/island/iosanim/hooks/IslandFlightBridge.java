@@ -32,6 +32,9 @@ import dev.island.iosanim.anim.NotificationOpenGatherMotion;
 import dev.island.iosanim.config.IslandPrefs;
 import io.github.libxposed.api.XposedInterface;
 
+import static dev.island.iosanim.hooks.SystemUiOpenTrace.Stage.*;
+import static dev.island.iosanim.hooks.SystemUiOpenTrace.note;
+
 /** Correlates a fresh compact-island position with the launcher's synchronous close request. */
 final class IslandFlightBridge {
     private static final String PLUGIN =
@@ -183,6 +186,7 @@ final class IslandFlightBridge {
                         .intercept(chain -> {
                             Object result = chain.proceed();
                             try {
+                                if (chain.getArg(1) instanceof Context current) SystemUiOpenTrace.bind(current);
                                 Object plugin = chain.getArg(0);
                                 if (plugin != null) {
                                     ClassLoader pluginLoader = plugin.getClass().getClassLoader();
@@ -288,6 +292,15 @@ final class IslandFlightBridge {
             return chain.proceed();
         }
         String event = chain.getArg(0) instanceof String s ? s : null;
+        if (event != null) switch (event) {
+            case "request_open_position" -> note(OEM_POSITION_REQUEST);
+            case "open_app_start" -> note(OEM_OPEN_START);
+            case "app_open_anim_start" -> note(OEM_APP_OPEN_START);
+            case "open_app_no_anim" -> note(OEM_OPEN_NO_ANIMATION);
+            case "open_app_error" -> note(OEM_OPEN_ERROR);
+            case "open_app_timeout" -> note(OEM_OPEN_TIMEOUT);
+            default -> { }
+        }
         if (Boolean.TRUE.equals(chain.getArg(1))) return chain.proceed();
         boolean isInterrupted = Boolean.TRUE.equals(chain.getArg(2));
         Bundle request = chain.getArg(3) instanceof Bundle b ? b : null;
@@ -397,18 +410,30 @@ final class IslandFlightBridge {
     }
 
     private Object handleContinueOpen(XposedInterface.Chain chain) throws Throwable {
+        boolean openStart = (int) chain.getArg(0) == OPEN_ANIM_START;
+        note(openStart ? RX_65 : RX_69);
         Object result = chain.proceed();
         try {
-            if (Boolean.TRUE.equals(result) && chain.getThisObject() instanceof Binder proxy
+            if (!Boolean.TRUE.equals(result)) {
+                note(OEM_TRANSACTION_FAILED);
+            } else if (chain.getThisObject() instanceof Binder proxy
                     && INTERFACE.equals(proxy.getInterfaceDescriptor())
                     && chain.getArg(2) instanceof Parcel reply) {
                 Context sysui = (Context) context.get(controller.invoke(proxy));
-                if (sysui != null && isSelectedHome(sysui, Binder.getCallingUid())) {
-                    appendOpenConfig(sysui, reply, (Parcel) chain.getArg(1),
-                            (int) chain.getArg(0) == OPEN_ANIM_START);
+                SystemUiOpenTrace.bind(sysui);
+                if (sysui == null) {
+                    note(CONTEXT_MISSING);
+                } else if (!isSelectedHome(sysui, Binder.getCallingUid())) {
+                    note(HOME_REJECTED);
+                } else {
+                    note(HOME_ACCEPTED);
+                    appendOpenConfig(sysui, reply, (Parcel) chain.getArg(1), openStart);
                 }
+            } else {
+                note(REPLY_MISSING);
             }
         } catch (Throwable error) {
+            note(CONFIG_EXCEPTION);
             host.log(Log.WARN, "island open configuration unavailable", error);
         }
         return result;
@@ -418,15 +443,22 @@ final class IslandFlightBridge {
             boolean openStart) {
         SharedPreferences prefs = host.preferences();
         if (prefs == null || !prefs.getBoolean(IslandPrefs.KEY_ENABLED, IslandPrefs.DEFAULT_ENABLED)) {
+            note(CONFIG_DISABLED);
             return false;
         }
         int mode = prefs.getInt(IslandPrefs.KEY_PROFILE, IslandPrefs.DEFAULT_PROFILE);
-        if (mode != IslandPrefs.PROFILE_TABLE && mode != IslandPrefs.PROFILE_SPRING) return false;
+        if (mode != IslandPrefs.PROFILE_TABLE && mode != IslandPrefs.PROFILE_SPRING) {
+            note(CONFIG_PROFILE_NATIVE);
+            return false;
+        }
         int durationPermille = Math.round(IslandPrefs.readDurationScale(prefs, IslandPrefs.KEY_DESKTOP_DURATION_SCALE) * 1000f);
         float duration = durationPermille / 1000f;
         WindowMetrics metrics = sysui.getSystemService(WindowManager.class).getMaximumWindowMetrics();
         Rect display = metrics.getBounds();
-        if (display.width() >= display.height() || display.width() < 320) return false;
+        if (display.width() >= display.height() || display.width() < 320) {
+            note(CONFIG_UNSUPPORTED_DISPLAY);
+            return false;
+        }
         int cornerRadius = Math.round(display.width() * 0.095f);
         RoundedCorner tl = metrics.getWindowInsets().getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT);
         if (tl != null && tl.getRadius() > 0) {
@@ -451,12 +483,21 @@ final class IslandFlightBridge {
         NotificationOpenGather.Capture gather = null;
         if (!prefs.getBoolean(IslandPrefs.KEY_CARD_TILT, IslandPrefs.DEFAULT_CARD_TILT)) {
             flags |= OPEN_NO_CARD_TILT;
-        } else if (openStart) {
-            // The native launcher reads the package/user tail for OpenStart, not ContinueOpen.
-            NotificationOpenGather.Capture candidate = transitionHook.notificationGatherCapture();
-            if (candidate != null && requestUserId(request, candidate.packageName) >= 0) {
-                gather = candidate;
-                flags |= OPEN_HAS_GATHER;
+            note(CONFIG_TILT_OFF);
+        } else {
+            note(CONFIG_TILT_ON);
+            if (openStart) {
+                // The native launcher reads the package/user tail for OpenStart, not ContinueOpen.
+                NotificationOpenGather.Capture candidate = transitionHook.notificationGatherCapture();
+                if (candidate == null) {
+                    note(CONFIG_GATHER_MISSING);
+                } else if (requestUserId(request, candidate.packageName) < 0) {
+                    note(CONFIG_GATHER_MISMATCH);
+                } else {
+                    gather = candidate;
+                    flags |= OPEN_HAS_GATHER;
+                    note(CONFIG_GATHER_MATCH);
+                }
             }
         }
         long gatherStartNs = gather == null ? 0L
@@ -477,10 +518,12 @@ final class IslandFlightBridge {
             reply.writeLong(gatherStartNs); // Zero when no outgoing notification gather was armed.
             reply.writeInt(IslandPrefs.readInitialBlur(prefs) * 10); // percent -> permille
         } catch (Throwable failure) {
+            note(CONFIG_WRITE_FAILED);
             reply.setDataSize(originalSize);
             reply.setDataPosition(originalSize);
             throw failure;
         }
+        note(openStart ? CONFIG_65_WRITTEN : CONFIG_69_WRITTEN);
         if (gather != null) transitionHook.acceptNotificationGather(gather,
                 new NotificationOpenGatherMotion.Timeline(gatherStartNs,
                         NotificationOpenGatherMotion.durationMs(duration)));

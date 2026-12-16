@@ -113,6 +113,82 @@ void checkLateEnumeration() {
     expect(r.send(kCloseStart), 14241, true);
 }
 
+void checkContinueOpenWitness() {
+    constexpr int64_t now = 2000 * ms;
+    ContinueOpenWitness continued{clockApp, 100, now};
+    // A launch thread can enter OpenStart while original Continue is in Binder.
+    assert(continued.matches(100, clockApp, now + 10 * ms));
+    assert(!continued.matches(100, musicApp, now + 10 * ms));
+    auto otherUser = clockApp;
+    otherUser.userId = 21;
+    assert(!continued.matches(100, otherUser, now + 10 * ms));
+    assert(!continued.matches(101, clockApp, now + 10 * ms));
+    assert(!continued.matches(100, clockApp, now - 1));
+    assert(!continued.matches(100, clockApp, now + kMaxOpenAgeNs + 1));
+
+    // A failure from an older generation cannot erase the next launch.
+    continued = {musicApp, 102, now + 20 * ms};
+    continued.failed(100);
+    assert(continued.matches(102, musicApp, now + 30 * ms));
+    continued.failed(102);
+    assert(!continued.matches(102, musicApp, now + 30 * ms));
+}
+
+void checkLateOpenLayerClaim() {
+    constexpr int64_t delay = 18 * ms;
+    for (bool elementFirst : {false, true}) {
+        Replay r;
+        r.send(kOpenStart);
+        const auto began = r.now;
+        assert(r.selection.lateOpening.live(r.now));
+        expect(r.selection.lateOpening.select(r.now));
+        r.now += delay;
+        if (elementFirst) r.selection.observe(true, kIsland, -1, kOpening, 0, r.now);
+        r.selection.observe(false, 15010, kHomeTask, kOpening, kHome, r.now);
+        expect(r.selection.lateOpening.select(r.now));
+        r.selection.observe(false, 14157, kAppTask, kOpening, kStandard, r.now);
+        if (!elementFirst) r.selection.observe(true, kIsland, -1, kOpening, 0, r.now);
+        expect(r.selection.lateOpening.select(r.now), 14157);
+        expect(r.selection.lateOpening.select(began + kLateOpenLayerNs), 14157);
+        expect(r.selection.lateOpening.select(began + kLateOpenLayerNs + ms));
+    }
+
+    for (int conflict = 0; conflict < 4; ++conflict) {
+        Replay r;
+        r.send(kOpenStart);
+        r.now += delay;
+        r.batch(14157, 15010, kOpening);
+        switch (conflict) {
+            case 0: r.selection.observe(false, 14240, kAppTask + 1, kOpening, kStandard, r.now); break;
+            case 1: r.selection.observe(false, 14240, kAppTask, kOpening, kStandard, r.now); break;
+            case 2: r.selection.observe(true, kIsland + 1, -1, kOpening, 0, r.now); break;
+            case 3: r.selection.observe(false, 14157, kAppTask, kClosing, kStandard, r.now); break;
+        }
+        r.batch(14157, 15010, kOpening);
+        assert(r.selection.lateOpening.rejected);
+        expect(r.selection.lateOpening.select(r.now));
+    }
+
+    for (auto stop : {kOpenEnd, kCloseStart, kAppToRecent, kInterrupt, kContinueOpen}) {
+        Replay r;
+        r.send(kOpenStart);
+        r.now += delay;
+        r.batch(14157, 15010, kOpening);
+        r.send(stop);
+        expect(r.selection.lateOpening.select(r.now));
+    }
+
+    Replay r;
+    r.batch(14157, 15010, kOpening);
+    r.selection.observe(false, 14240, kAppTask, kOpening, kStandard, r.now);
+    r.send(kOpenStart);
+    r.batch(14310, 15010, kOpening);
+    expect(r.selection.lateOpening.select(r.now)); // Never rescue ambiguous previous targets.
+    r.send(kOpenStart, {});
+    r.batch(14310, 15010, kOpening);
+    expect(r.selection.lateOpening.select(r.now)); // No matched package/user.
+}
+
 void checkOpeningLifetime() {
     Replay r;
     r.open();
@@ -215,6 +291,8 @@ void rejectStaleOrUnrelatedLayers() {
 int main() {
     replayReversals();
     checkLateEnumeration();
+    checkContinueOpenWitness();
+    checkLateOpenLayerClaim();
     checkOpeningLifetime();
     checkTransitions();
     rejectStaleOrUnrelatedLayers();

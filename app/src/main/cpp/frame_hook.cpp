@@ -10,6 +10,7 @@
 
 #include "app_blur.h"
 #include "genie_renderer.h"
+#include "open_diagnostics.h"
 #include "flight.h"
 #include "frame_resolver.h"
 #include "layer_transform.h"
@@ -340,7 +341,7 @@ bool applyIslandOpenParams(void* transaction, uint8_t* data) {
             clearGenieOverlay(transaction, gate.generation);
             return true;
         }
-        if (current.log) noteOpenGenieFrame(gate.generation, rendered);
+        if (current.log || openDiagnosticEnabled()) noteOpenGenieFrame(gate.generation, rendered);
         // Once both edges match, expose the live app under the fading capture.
         if (rendered && output.genie.alpha >= output.app.alpha) write(data, kAlpha, 0.f);
     } else if (gate.cardTilt) {

@@ -8,6 +8,7 @@ struct AParcel;
 namespace island {
 
 struct LauncherElement;
+struct OpenMotionConfig;
 
 struct FlightGate {
     uint64_t generation{};
@@ -81,7 +82,9 @@ bool stepStandaloneGenie(uint64_t generation, WindowFrame* app, GenieWarp* genie
 // The reverse (island -> app) flight: started from the launcher's
 // MiuiSystemUiProxy onDynamicOpenAnimStart reply, before the app window
 // starts growing out of the island.
-bool startIslandOpen(const AParcel* reply, const LauncherElement& element);
+bool parseIslandOpen(const AParcel* reply, OpenMotionConfig& config, bool& log);
+bool startIslandOpen(const OpenMotionConfig& config, bool log, const LauncherElement& element,
+                     int64_t acceptedNs);
 bool activeIslandOpen(FlightGate* gate);
 bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth,
                       float sourceHeight, const WindowFrame& original, FlightFrame* output);

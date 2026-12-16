@@ -1,4 +1,5 @@
 #include "genie_renderer.h"
+#include "open_diagnostics.h"
 
 #include "genie_capture_quality.h"
 #include "opening_render_match.h"
@@ -833,6 +834,7 @@ public:
             idleReleasePending_ = false;
         }
         if (staleHandle) decStrongVbase(gui_, staleHandle, &staleHandle);
+        if (opening) noteOpenDiag(OpenDiag::CaptureQueued, refreshOpening ? 1 : 0);
         workerCv_.notify_one();
     }
 
@@ -874,6 +876,7 @@ public:
                 if (genie.alpha < .04f) return false;
                 if (appFrame.width > .58f * screenWidth) {
                     openingFallbackGen_ = generation;
+                    noteOpenDiag(OpenDiag::GenieLiveFallback, 1);
                     return false;
                 }
             }
@@ -947,6 +950,7 @@ public:
             // or stale imagery in this transition.
             hideOverlayLocked(transaction);
             openingFallbackGen_ = generation;
+            noteOpenDiag(OpenDiag::GenieLiveFallback, 2);
             return false;
         };
         if (!res.ok) {
@@ -963,6 +967,7 @@ public:
             if (res.fenceFd >= 0) close(res.fenceFd);
             if (!loggedMissingHost_) {
                 loggedMissingHost_ = true;
+                if (genie.opening) noteOpenDiag(OpenDiag::HostUnavailable);
                 __android_log_print(ANDROID_LOG_WARN, kLogTag,
                                     "Genie waiting for Display-0 host");
             }
@@ -1718,6 +1723,7 @@ private:
         }
         if (gb) decStrongDirect(gui_, gb, r + 0x08);
         if (!ahb) {
+            if (opening) noteOpenDiag(OpenDiag::CaptureFailed, status.exception, status.error);
             if (dupFd >= 0) close(dupFd);
             return;
         }
@@ -1729,6 +1735,7 @@ private:
                                                           capClient, imgAttribs)
                                     : EGL_NO_IMAGE_KHR;
         if (img == EGL_NO_IMAGE_KHR) {
+            if (opening) noteOpenDiag(OpenDiag::CaptureFailed, -1);
             __android_log_print(ANDROID_LOG_WARN, kLogTag,
                                 "Genie cap EGLImage failed err=0x%x client=%d",
                                 gles_.getError(), capClient != nullptr);
@@ -1751,6 +1758,7 @@ private:
         capTex_ = tex;
         capFenceFd_ = dupFd;
         captureReadyGen_.store(generation, std::memory_order_release);
+        if (opening) noteOpenDiag(OpenDiag::CaptureTextureReady);
         if (!loggedCaptureOk_) {
             loggedCaptureOk_ = true;
             AHardwareBuffer_Desc cd{};
@@ -1880,6 +1888,7 @@ private:
                 openingDrawable_ = hasVisibleCaptureContent(probe, g.alpha);
                 if (!openingDrawable_) {
                     openingRejectedCaptureGen_.store(req.generation, std::memory_order_release);
+                    noteOpenDiag(OpenDiag::CaptureBlank);
                 }
             }
             if (!g.opening && !loggedDrawDiag_) {

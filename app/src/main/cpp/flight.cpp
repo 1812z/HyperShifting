@@ -21,6 +21,7 @@
 #include "frame_hook.h"
 #include "launcher_gate.h"
 #include "motion.h"
+#include "open_diagnostics.h"
 #include "open_motion.h"
 
 namespace island {
@@ -203,6 +204,13 @@ bool readOpenConfig(const AParcel* parcel, OpenMotionConfig& config, bool& log) 
 void finishOpenLocked(const char* reason) {
     const uint64_t gen = openFlight.gate.generation;
     openActive.store(false, std::memory_order_release);
+    if (gen) {
+        noteOpenDiag(OpenDiag::EndSummary, openFlight.genieFrames, openFlight.liveFrames);
+        if (openDiagnosticEnabled()) {
+            noteOpenDiag(OpenDiag::EndTiming, (monotonicNanos() - openFlight.requested) / 1'000'000,
+                         openFlight.frames);
+        }
+    }
     if (gen && openFlight.log) {
         const int64_t end = monotonicNanos();
         const unsigned frames = openFlight.frames;
@@ -591,10 +599,12 @@ void endIslandFlight() {
     }
 }
 
-bool startIslandOpen(const AParcel* reply, const LauncherElement& element) {
-    OpenMotionConfig config{};
-    bool log = false;
-    if (!readOpenConfig(reply, config, log)) return false;
+bool parseIslandOpen(const AParcel* reply, OpenMotionConfig& config, bool& log) {
+    return readOpenConfig(reply, config, log);
+}
+
+bool startIslandOpen(const OpenMotionConfig& config, bool log, const LauncherElement& element,
+                     int64_t acceptedNs) {
     if (element.appLayerId < 0 || element.appLayerId == element.layerId) return false;
     DeferredRelease release;
     {
@@ -604,9 +614,10 @@ bool startIslandOpen(const AParcel* reply, const LauncherElement& element) {
         openFlight.config = config;
         openFlight.gate = {++sequence, element.layerId, element.appLayerId,
                            config.screenWidth, config.screenHeight, false, config.cardTilt, log};
-        openFlight.requested = monotonicNanos();
+        openFlight.requested = acceptedNs;
         openFlight.log = log;
         openActive.store(true, std::memory_order_release);
+        noteOpenDiag(OpenDiag::OpenArmed, config.cardTilt, config.hasGather);
         if (log) {
             __android_log_print(ANDROID_LOG_INFO, "IslandAnim",
                                 "Home open app=%d element=%d screen=%.0fx%.0f scale=%.2f",
@@ -618,7 +629,12 @@ bool startIslandOpen(const AParcel* reply, const LauncherElement& element) {
 }
 
 bool activeIslandOpen(FlightGate* gate) {
-    if (!openActive.load(std::memory_order_acquire)) return false;
+    if (!openActive.load(std::memory_order_acquire)) {
+        // Target enumeration may follow OpenStart. The frame lookup is the
+        // first safe place to claim a complete, unambiguous late batch.
+        tryBindPendingIslandOpen();
+        if (!openActive.load(std::memory_order_acquire)) return false;
+    }
     std::lock_guard lock(stateLock);
     if (!openActive.load(std::memory_order_relaxed)) return false;
     if (monotonicNanos() - openFlight.requested > 2'000'000'000LL) {
@@ -681,7 +697,10 @@ bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth
         finishOpenLocked("sample_watchdog");
         return false;
     }
-    ++openFlight.frames;
+    if (openFlight.frames++ == 0) {
+        noteOpenDiag(OpenDiag::FirstFrame, (now - openFlight.requested) / 1'000'000,
+                     static_cast<int>(openFlight.revealBudgetMs));
+    }
     *output = openFlight.motion.sample((now - openFlight.started) / 1e6f,
                                        openFlight.revealBudgetMs);
     if (openFlight.log) {
@@ -701,8 +720,14 @@ void noteOpenGenieFrame(uint64_t generation, bool presented) {
     std::lock_guard lock(stateLock);
     if (!openActive.load(std::memory_order_relaxed) ||
         generation != openFlight.gate.generation) return;
-    if (presented) ++openFlight.genieFrames;
-    else ++openFlight.liveFrames;
+    if (presented) {
+        if (openFlight.genieFrames++ == 0 && openDiagnosticEnabled()) {
+            noteOpenDiag(OpenDiag::FirstGenie, (monotonicNanos() - openFlight.requested) / 1'000'000,
+                         openFlight.frames);
+        }
+    } else {
+        ++openFlight.liveFrames;
+    }
 }
 
 void endIslandOpen(const char* reason) {
