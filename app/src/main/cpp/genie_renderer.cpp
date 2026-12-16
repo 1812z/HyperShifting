@@ -606,15 +606,13 @@ void main() {
     float p = pow(max(v, 1e-4), 0.78);
     float s = p * p * (3.0 - 2.0 * p);
     float cx = mix(uTopCX, uBotCX, s);
-    // Only opening narrows inward relative to a straight top-to-bottom chord.
-    // v*(.22+.78*v) is monotone and smaller than v for all interior rows.
-    float openingSide = v * (0.22 + 0.78 * v);
-    float side = mix(s, openingSide, uOpening);
+    // Opening uses straight tapered sides; return keeps its organic funnel.
+    float side = mix(s, v, uOpening);
     float hw = max(0.5 * mix(uTopW, uBotW, side), 1.0);
     float dx = vScreenPos.x - cx;
     float ds_dv = 4.68 * pow(max(v, 1e-4), 0.56) * (1.0 - p);
     float signX = dx < 0.0 ? -1.0 : 1.0;
-    float dSide_dv = mix(ds_dv, 0.22 + 1.56 * v, uOpening);
+    float dSide_dv = mix(ds_dv, 1.0, uOpening);
     float slope = clamp((signX * ds_dv * (uBotCX - uTopCX)
                         + 0.5 * dSide_dv * (uBotW - uTopW)) / H, -6.0, 6.0);
     float rTop = min(uRadius, min(uTopW, H) * 0.5);
@@ -682,15 +680,13 @@ void main() {
     float p = pow(max(v, 0.0001), 0.78);
     float s = p * p * (3.0 - 2.0 * p);
     float cx = mix(uTopCX, uBotCX, s);
-    // Only opening narrows inward relative to a straight top-to-bottom chord.
-    // v*(.22+.78*v) is monotone and smaller than v for all interior rows.
-    float openingSide = v * (0.22 + 0.78 * v);
-    float side = mix(s, openingSide, uOpening);
+    // Opening uses straight tapered sides; return keeps its organic funnel.
+    float side = mix(s, v, uOpening);
     float hw = max(0.5 * mix(uTopW, uBotW, side), 1.0);
     float dx = vScreenPos.x - cx;
     float ds_dv = 4.68 * pow(max(v, 0.0001), 0.56) * (1.0 - p);
     float signX = dx < 0.0 ? -1.0 : 1.0;
-    float dSide_dv = mix(ds_dv, 0.22 + 1.56 * v, uOpening);
+    float dSide_dv = mix(ds_dv, 1.0, uOpening);
     float slope = clamp((signX * ds_dv * (uBotCX - uTopCX)
                         + 0.5 * dSide_dv * (uBotW - uTopW)) / H, -6.0, 6.0);
     float rTop = min(uRadius, min(uTopW, H) * 0.5);

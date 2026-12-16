@@ -106,7 +106,7 @@ void checkFunnel() {
             assert(std::abs(seed.genie.topWidth - seed.genie.botWidth) < .01f);
             const auto flare = motion.sample(lead + .32f * (duration - lead));
             assert(flare.genie.active && flare.genie.opening && flare.genie.alpha == 1.f);
-            assert(flare.genie.topWidth < .7f * flare.genie.botWidth);
+            assert(flare.genie.topWidth < .82f * flare.genie.botWidth);
             assert(flare.genie.topY > seed.genie.topY && flare.genie.botY > seed.genie.botY);
             assert(flare.genie.blurPx > 0.f && flare.blurRadius == 0 && flare.displayBlurRadius == 0);
             const float reveal = duration - lead;
@@ -115,11 +115,11 @@ void checkFunnel() {
             const auto settle = motion.sample(lead + .96f * reveal);
             const auto drop = motion.sample(lead + .16f * reveal);
             const auto stretch = motion.sample(lead + .34f * reveal);
-            assert(drop.app.top > .13f * kHeight && drop.app.top < .15f * kHeight);
-            assert(stretch.genie.botY > .80f * kHeight && stretch.genie.botY < .91f * kHeight);
+            assert(drop.app.top > .13f * kHeight && drop.app.top < .16f * kHeight);
+            assert(stretch.genie.botY > .74f * kHeight && stretch.genie.botY < .91f * kHeight);
             assert(middle.app.top < stretch.app.top && stretch.app.top < drop.app.top);
-            assert(middle.app.width > .73f * kWidth && middle.app.width < .80f * kWidth);
-            assert(late.app.width > .84f * kWidth && late.app.width < .95f * kWidth);
+            assert(middle.app.width > .73f * kWidth && middle.app.width < .82f * kWidth);
+            assert(late.app.width > .84f * kWidth && late.app.width < .98f * kWidth);
             assert(settle.app.width >= kWidth - .01f && settle.app.height >= kHeight - .01f);
             auto prev = seed;
             bool crossfade = false;
@@ -265,6 +265,39 @@ void checkOpeningTempoRange() {
     }
     std::puts("OpenMotion passed monotonic slider tempo, phase budgets and terminal live handoff");
 }
+void checkOpeningReferenceRate() {
+    OpeningRate rate;
+    assert(rate.iosPhase(0.f) == 0.f && rate.iosPhase(1.f) == 1.f);
+    assert(rate.iosPhase(.10f) < .10f && rate.iosPhase(.50f) > .50f);
+    assert(1.f - rate.iosPhase(.99f) < .006f);
+    int32_t samples[OpeningRate::kIntervals + 1]{};
+    for (int i = 0; i <= OpeningRate::kIntervals; ++i) {
+        samples[i] = i * i * OpeningRate::kFixedScale /
+                     (OpeningRate::kIntervals * OpeningRate::kIntervals);
+    }
+    assert(rate.set(samples) && rate.adjusted);
+    assert(std::abs(rate.remap(.50f) - .25f) < .001f);
+    float previous = 0.f;
+    for (int i = 1; i <= 1000; ++i) {
+        const float p = rate.iosPhase(i * .001f);
+        assert(p >= previous && p <= 1.f);
+        previous = p;
+    }
+    samples[25] = -1;
+    assert(!rate.set(samples) && rate.adjusted && rate.remap(.5f) == .25f);
+    OpenMotionConfig cfg{kWidth, kHeight, 2.f};
+    cfg.cardTilt = true;
+    OpenMotion def, adjusted;
+    def.begin(cfg, {});
+    cfg.openingRate = rate;
+    adjusted.begin(cfg, {});
+    assert(adjusted.durationMs() == def.durationMs());
+    assert(adjusted.sample(.5f * adjusted.durationMs()).app.width <
+           def.sample(.5f * def.durationMs()).app.width);
+    assert(adjusted.sample(adjusted.durationMs()).app.height == kHeight);
+    std::puts("Opening uses the reference pace by default and applies optional custom curves");
+}
+
 void checkOpenOverlapTrigger() {
     constexpr int64_t ms = 1'000'000;
     constexpr int64_t request = 10'000 * ms;
@@ -349,7 +382,7 @@ void checkVerifiedLeaseBudget() {
     assert(motion.durationMs() == 615.f && budget == 425.f);
     const auto stillMoving = motion.sample(300.f, budget);
     assert(stillMoving.app.width < .65f * kWidth && stillMoving.genie.active);
-    assert(stillMoving.genie.botY > .78f * kHeight);
+    assert(stillMoving.genie.botY > .73f * kHeight);
     const auto handoff = motion.sample(591.f, budget);
     assert(handoff.app.width == kWidth && !handoff.genie.active);
     config.provenLeashMs = 0.f;
@@ -381,6 +414,7 @@ int main() {
     checkFunnel();
     checkSharedGatherDeadline();
     checkOpeningTempoRange();
+    checkOpeningReferenceRate();
     checkOpenOverlapTrigger();
     checkVerifiedLeaseBudget();
     return 0;

@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "flight.h"
+#include "opening_rate.h"
 
 namespace island {
 
@@ -16,6 +17,7 @@ struct OpenMotionConfig {
     bool hasGather{};
     int64_t gatherStartNs{};  // SystemUI System.nanoTime(), v3 only.
     float provenLeashMs{};   // Native per-process evidence, never read from a Parcel.
+    OpeningRate openingRate{};
     int openTriggerPercent{};  // Optional extension; zero keeps the legacy tail timing.
 
     float scale() const { return timeScale > 0.f ? timeScale : 1.f; }

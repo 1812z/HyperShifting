@@ -147,6 +147,9 @@ struct OpenOverlapWire {
 static_assert(sizeof(OpenOverlapWire) == 16);
 constexpr int32_t kOpenMagic = 0x4F50454E;
 constexpr int32_t kOpenOverlapMagic = 0x4F56524C;
+constexpr int32_t kOpenRateMagic = 0x4F524154;
+static_assert(kRateSampleCount == OpeningRate::kIntervals + 1 &&
+              kRateScale == OpeningRate::kFixedScale);
 constexpr int32_t kOpenFlagLog = 1 << 0;
 constexpr int32_t kOpenFlagNoCardTilt = 1 << 1;
 constexpr int32_t kOpenFlagHasGather = 1 << 2;
@@ -175,6 +178,7 @@ bool readOpenConfig(const AParcel* parcel, OpenMotionConfig& config, bool& log) 
                 if (wire.initialBlur < 0 || wire.initialBlur > 2000) return false;
                 config.initialBlur = wire.initialBlur / 1000.f;
             }
+            int32_t optionalTail = 0;
             if (version >= 3 && config.cardTilt && config.hasGather) {
                 const uint64_t start = (static_cast<uint64_t>(wire.timing.startNsHi) << 32) |
                                        wire.timing.startNsLo;
@@ -190,6 +194,7 @@ bool readOpenConfig(const AParcel* parcel, OpenMotionConfig& config, bool& log) 
                                     size - len - extensionSize, extensionSize) == STATUS_OK &&
                     overlap.magic == kOpenOverlapMagic && overlap.triggerPercent >= 10 &&
                     overlap.triggerPercent <= 100) {
+                    optionalTail = extensionSize;
                     const uint64_t collapse = (static_cast<uint64_t>(overlap.collapseNsHi) << 32) |
                                               overlap.collapseNsLo;
                     if (collapse <= INT64_MAX && static_cast<int64_t>(collapse) >= now - 750'000'000 &&
@@ -198,6 +203,14 @@ bool readOpenConfig(const AParcel* parcel, OpenMotionConfig& config, bool& log) 
                         config.openTriggerPercent = overlap.triggerPercent;
                     }
                 }
+            }
+            RateSuffix openRate{};
+            constexpr int32_t rateSize = sizeof(RateSuffix);
+            if (version == 4 && size >= len + optionalTail + rateSize + 4 &&
+                AParcel_marshal(parcel, reinterpret_cast<uint8_t*>(&openRate),
+                                size - len - optionalTail - rateSize, rateSize) == STATUS_OK &&
+                openRate.magic == kOpenRateMagic) {
+                config.openingRate.set(openRate.samples);
             }
             if (r.cornerRadius > 0 && r.cornerRadius <= r.screenWidth / 2) {
                 config.screenCornerRadius = static_cast<float>(r.cornerRadius);

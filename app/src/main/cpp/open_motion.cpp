@@ -81,13 +81,15 @@ FlightFrame sampleOpeningFunnel(const OpenMotionConfig& c, const OpenAnchor& anc
     // the upper edge then continue moving after the lower edge nearly settles.
     const float geometry = unit(u / .96f);
     const float expansion = 1.f - std::pow(1.f - geometry, 1.65f);
-    const float width = w * mix(.19f, 1.f, expansion);
+    const float relax = smooth(.04f, .31f, u) * (1.f - smooth(.59f, .96f, u));
+    const float width = w * (mix(.19f, 1.f, expansion) - .024f * relax);
+    const float inset = .028f * h * relax;
     const float headDrop = smooth(0.f, .15f, u) * (1.f - smooth(.16f, .91f, u));
-    const float top = start * (1.f - smooth(.22f, .96f, u)) + .106f * h * headDrop;
+    const float top = start * (1.f - smooth(.22f, .96f, u)) + .100f * h * headDrop + .35f * inset;
     // Smooth the initial derivative to give the asynchronous projection
     // a usable first pose, then let the bottom move ahead of the width.
     const float fall = unit(1.065f * geometry * geometry / (geometry + .065f));
-    const float bottom = h - (h - start - .036f * h) * std::pow(1.f - fall, 4.5f);
+    const float bottom = h - (h - start - .036f * h) * std::pow(1.f - fall, 4.5f) - 1.65f * inset;
     const float height = bottom - top;
     const float cx = mix(std::clamp(fromX, .4f * w, .6f * w), w * .5f, expansion);
     const float screenCorner = c.screenCornerRadius > 0.f ? c.screenCornerRadius : .095f * w;
@@ -101,7 +103,7 @@ FlightFrame sampleOpeningFunnel(const OpenMotionConfig& c, const OpenAnchor& anc
     FlightFrame out{};
     out.app = {cx - .5f * width, top, width, height, radius, alpha, 0.f, 0.f, 0.f, 1.f, 0.f};
     // Close the top/bottom width difference before blending into the live app.
-    const float taper = .35f * smooth(0.f, .24f, u) * (1.f - smooth(.38f, .91f, u));
+    const float taper = .24f * smooth(0.f, .24f, u) * (1.f - smooth(.38f, .91f, u));
     const float neck = width * (1.f - taper);
     const float fade = 1.f - smooth(.91f, .985f, u);
     // Do not request the display blur layer in this mode. It would blur
@@ -174,11 +176,13 @@ FlightFrame OpenMotion::sample(float elapsedMs, float revealBudgetMs) const {
         const float lead = config_.gatherMs();
         const float revealMs = std::max(0.f, elapsedMs - lead);
         const float duration = revealBudgetMs > 0.f ? revealBudgetMs : durationMs() - lead;
-        return sampleOpeningFunnel(config_, anchor_, unit(revealMs / duration), revealMs, duration);
+        return sampleOpeningFunnel(config_, anchor_,
+                                   config_.openingRate.iosPhase(unit(revealMs / duration)),
+                                   revealMs, duration);
     }
     const float screenWidth = config_.screenWidth;
     const float screenHeight = config_.screenHeight;
-    const float u = unit(elapsedMs / durationMs());
+    const float u = config_.openingRate.remap(unit(elapsedMs / durationMs()));
     const float pW = progress(u);
 
     const float widthFraction = mix(kStartWidth, 1.f, pW);

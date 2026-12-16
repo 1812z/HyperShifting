@@ -310,8 +310,8 @@ public final class SettingsActivity extends Activity implements ModuleApplicatio
     }
 
     private void addRateCurveEditor() {
-        addHeader("回岛速率曲线");
-        label("只影响应用回到岛，不影响点击通知打开应用");
+        addHeader(getString(R.string.motion_rate_title));
+        label(getString(R.string.motion_rate_detail));
         label("速率预设");
         presetSpinner = new Spinner(this);
         ArrayAdapter<String> presetAdapter = new ArrayAdapter<>(this,

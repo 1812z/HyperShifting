@@ -504,6 +504,11 @@ final class IslandFlightBridge {
                 : System.nanoTime() + NotificationOpenGatherMotion.PREPARE_DRAW_NS;
         int originalSize = reply.dataSize();
         try {
+            RateCurve openRate = RateCurve.fromPreferences(prefs);
+            if (!openRate.isLinear()) {
+                reply.writeInt(0x4F524154); // ORAT; separate from the return curve suffix.
+                for (int sample : openRate.toFixedPointSamples()) reply.writeInt(sample);
+            }
             if (gather != null) {
                 // Extension before the unchanged v4 tail, so a resident old
                 // desktop can still parse v4 until its process is reloaded.
