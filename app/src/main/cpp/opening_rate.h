@@ -72,10 +72,13 @@ struct OpeningRate {
                           ((1.f - x) * tangent(i) - x * tangent(i + 1)), a, b);
     }
 
-    float iosPhase(float t) const {
-        // User presets remap reference time; duration scale sets the length
-        // of that interval elsewhere and does not redraw the curve.
-        return referencePhase(remap(t));
+    float iosPhase(float t, float durationScale = 1.f) const {
+        const float u = std::clamp(t, 0.f, 1.f);
+        const float slow = std::clamp(durationScale - 1.f, 0.f, 1.f);
+        // Keep the same measured sequence of poses. Slower modes spend their
+        // added time on the visible sweep, rather than on the nearly-full tail.
+        const float clock = u - .80f * slow * u * (1.f - u);
+        return referencePhase(remap(clock));
     }
 };
 

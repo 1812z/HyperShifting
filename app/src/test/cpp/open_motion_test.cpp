@@ -109,7 +109,7 @@ void checkFunnel() {
                 float lo = 0.f, hi = 1.f;
                 for (int i = 0; i < 24; ++i) {
                     const float mid = .5f * (lo + hi);
-                    if (config.openingRate.iosPhase(mid) < target) lo = mid;
+                    if (config.openingRate.iosPhase(mid, scale) < target) lo = mid;
                     else hi = mid;
                 }
                 return motion.sample(lead + .5f * (lo + hi) * (duration - lead));
@@ -277,6 +277,9 @@ void checkOpeningTempoRange() {
 void checkOpeningReferenceRate() {
     OpeningRate rate;
     assert(rate.iosPhase(0.f) == 0.f && rate.iosPhase(1.f) == 1.f);
+    assert(rate.iosPhase(0.f, 2.f) == 0.f && rate.iosPhase(1.f, 2.f) == 1.f);
+    assert(rate.iosPhase(.75f, 2.f) < .82f && rate.iosPhase(.75f) > .87f);
+    assert(rate.iosPhase(.5f, 2.f) < rate.iosPhase(.5f));
     assert(std::abs(rate.iosPhase(3.f / 26.f) - .178f) < .001f);
     assert(std::abs(rate.iosPhase(5.f / 26.f) - .433f) < .001f);
     assert(std::abs(rate.iosPhase(.5f) - .735f) < .001f);
@@ -357,6 +360,7 @@ void checkVerifiedLeaseBudget() {
     evidence.record(first, 1 * second);
     evidence.record(secondOpen, 2 * second);
     assert(evidence.safeMs(2 * second) == 0.f);
+    assert(evidence.safeMs(2 * second, true) == 615.f);
     auto interrupted = shortest;
     interrupted.oemEnd = false;
     evidence.record(interrupted, 3 * second);
@@ -365,6 +369,7 @@ void checkVerifiedLeaseBudget() {
     earlyLast.endMs += 60.f;
     evidence.record(earlyLast, 4 * second);
     assert(evidence.safeMs(4 * second) == 0.f);
+    assert(evidence.safeMs(4 * second, true) == 615.f);
     evidence.record(shortest, 5 * second);
     assert(evidence.safeMs(5 * second) == 611.f); // 651ms last frame minus 40ms.
     assert(evidence.safeMs(5 * second) + 40.f <= shortest.endMs);
@@ -397,9 +402,9 @@ void checkVerifiedLeaseBudget() {
     const auto budget = motion.revealBudgetMs(startNs, requested);
     assert(motion.durationMs() == 615.f && budget == 425.f);
     const auto stillMoving = motion.sample(300.f, budget);
-    assert(stillMoving.app.width < .94f * kWidth && stillMoving.genie.active);
-    assert(stillMoving.genie.botY > .50f * kHeight);
-    assert(motion.sample(166.f + .75f * budget, budget).app.width < .99f * kWidth);
+    assert(stillMoving.app.width < .70f * kWidth && stillMoving.genie.active);
+    assert(stillMoving.genie.botY > .30f * kHeight);
+    assert(motion.sample(166.f + .75f * budget, budget).app.width < .95f * kWidth);
     const auto handoff = motion.sample(591.f, budget);
     assert(handoff.app.width == kWidth && !handoff.genie.active);
     config.provenLeashMs = 0.f;

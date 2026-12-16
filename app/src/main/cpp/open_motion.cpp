@@ -146,10 +146,14 @@ float OpenLeashEvidence::safeMs(int64_t now, bool verifiedExpanded) const {
     if (samples_ < 3 || now < lastRecorded_ || now - lastRecorded_ > kLeaseEvidenceAgeNs) {
         const bool recentShort = shortLeaseAt_ && now >= shortLeaseAt_ &&
                                  now - shortLeaseAt_ <= kLeaseEvidenceAgeNs;
-        // An unknown cold route can start with the verified built-in margin.
-        // Once our observations age out, do not keep trusting the cold seed.
-        if (!verifiedExpanded || (!recentShort && lastRecorded_)) return 0.f;
-        return recentShort ? shortBudgetMs_ : kOpeningVerifiedExpandedMs;
+        if (!verifiedExpanded) return 0.f;
+        if (recentShort) return shortBudgetMs_;
+        // Do not penalize the first or second ordinary sample during warm-up.
+        // An old sample from another session is not proof of a longer lease.
+        if (lastRecorded_ && (now < lastRecorded_ || now - lastRecorded_ > kLeaseEvidenceAgeNs)) {
+            return 0.f;
+        }
+        return kOpeningVerifiedExpandedMs;
     }
     // Use the shortest of the last three qualified callback spans, with
     // a margin of roughly three 120 Hz frames on the verified route.
@@ -189,7 +193,8 @@ FlightFrame OpenMotion::sample(float elapsedMs, float revealBudgetMs) const {
         const float revealMs = std::max(0.f, elapsedMs - lead);
         const float duration = revealBudgetMs > 0.f ? revealBudgetMs : durationMs() - lead;
         return sampleOpeningFunnel(config_, anchor_,
-                                   config_.openingRate.iosPhase(unit(revealMs / duration)),
+                                   config_.openingRate.iosPhase(unit(revealMs / duration),
+                                                                 config_.scale()),
                                    revealMs, duration);
     }
     const float screenWidth = config_.screenWidth;
