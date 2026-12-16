@@ -113,7 +113,12 @@ void checkFunnel() {
             const auto middle = motion.sample(lead + .50f * reveal);
             const auto late = motion.sample(lead + .75f * reveal);
             const auto settle = motion.sample(lead + .96f * reveal);
-            assert(middle.app.width > .57f * kWidth && middle.app.width < .70f * kWidth);
+            const auto drop = motion.sample(lead + .16f * reveal);
+            const auto stretch = motion.sample(lead + .34f * reveal);
+            assert(drop.app.top > .13f * kHeight && drop.app.top < .15f * kHeight);
+            assert(stretch.genie.botY > .80f * kHeight && stretch.genie.botY < .91f * kHeight);
+            assert(middle.app.top < stretch.app.top && stretch.app.top < drop.app.top);
+            assert(middle.app.width > .73f * kWidth && middle.app.width < .80f * kWidth);
             assert(late.app.width > .84f * kWidth && late.app.width < .95f * kWidth);
             assert(settle.app.width >= kWidth - .01f && settle.app.height >= kHeight - .01f);
             auto prev = seed;
@@ -123,7 +128,7 @@ void checkFunnel() {
                 const auto& g = f.genie;
                 assert(g.topWidth <= g.botWidth + .01f && g.topWidth >= prev.genie.topWidth - .01f);
                 assert(g.botWidth >= prev.genie.botWidth - .01f);
-                assert(g.botY >= prev.genie.botY - .01f);
+                assert(g.botY >= prev.genie.botY - .01f && f.app.height > 0.f);
                 assert(g.blurPx >= 0.f && f.blurRadius == 0 && f.displayBlurRadius == 0);
                 if (i == 1) assert(g.blurPx == g.initialBlurPx);
                 else assert(g.blurPx <= prev.genie.blurPx + .01f);
@@ -308,6 +313,7 @@ void checkVerifiedLeaseBudget() {
     assert(motion.durationMs() == 615.f && budget == 425.f);
     const auto stillMoving = motion.sample(300.f, budget);
     assert(stillMoving.app.width < .65f * kWidth && stillMoving.genie.active);
+    assert(stillMoving.genie.botY > .78f * kHeight);
     const auto handoff = motion.sample(591.f, budget);
     assert(handoff.app.width == kWidth && !handoff.genie.active);
     config.provenLeashMs = 0.f;

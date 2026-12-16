@@ -76,16 +76,19 @@ FlightFrame sampleOpeningFunnel(const OpenMotionConfig& c, const OpenAnchor& anc
     const float start = holeBottom > 0.f ? std::clamp(holeBottom, .02f * h, .055f * h)
                                          : std::clamp(anchor.islandTop, .02f * h, .045f * h);
     const float fromX = c.holeX > 0.f ? c.holeX : (anchor.centerX > 0.f ? anchor.centerX : w * .5f);
-    // A front-loaded expansion used to make the last 30% of the window
-    // animation nearly static. Keep meaningful geometric motion through the
-    // latter half, but leave a short stationary frame margin before handoff.
+    // Reference clip at 30 fps: the upper edge moves down to about .14H
+    // first, while the lower edge rapidly pulls the picture down. Width and
+    // the upper edge then continue moving after the lower edge nearly settles.
     const float geometry = unit(u / .96f);
-    const float remaining = 1.f - geometry;
-    const float expansion = smooth(0.f, 1.f, geometry) +
-                            .8f * geometry * geometry * remaining * remaining;
+    const float expansion = 1.f - std::pow(1.f - geometry, 1.65f);
     const float width = w * mix(.19f, 1.f, expansion);
-    const float height = mix(.036f * h, width * h / w, smooth(0.f, .48f, u));
-    const float top = (start + .045f * h * smooth(0.f, .24f, u)) * (1.f - expansion);
+    const float headDrop = smooth(0.f, .15f, u) * (1.f - smooth(.16f, .91f, u));
+    const float top = start * (1.f - smooth(.22f, .96f, u)) + .106f * h * headDrop;
+    // Smooth the initial derivative to give the asynchronous projection
+    // a usable first pose, then let the bottom move ahead of the width.
+    const float fall = unit(1.065f * geometry * geometry / (geometry + .065f));
+    const float bottom = h - (h - start - .036f * h) * std::pow(1.f - fall, 4.5f);
+    const float height = bottom - top;
     const float cx = mix(std::clamp(fromX, .4f * w, .6f * w), w * .5f, expansion);
     const float screenCorner = c.screenCornerRadius > 0.f ? c.screenCornerRadius : .095f * w;
     const float radius = std::min({width * .5f, height * .5f, mix(.085f * w, screenCorner, expansion)});
@@ -97,7 +100,9 @@ FlightFrame sampleOpeningFunnel(const OpenMotionConfig& c, const OpenAnchor& anc
 
     FlightFrame out{};
     out.app = {cx - .5f * width, top, width, height, radius, alpha, 0.f, 0.f, 0.f, 1.f, 0.f};
-    const float neck = mix(.19f * w, width, smooth(.12f, .74f, u));
+    // Close the top/bottom width difference before blending into the live app.
+    const float taper = .35f * smooth(0.f, .24f, u) * (1.f - smooth(.31f, .78f, u));
+    const float neck = width * (1.f - taper);
     const float fade = 1.f - smooth(.78f, .88f, u);
     // Do not request the display blur layer in this mode. It would blur
     // everything behind the app, including the outgoing notification.
