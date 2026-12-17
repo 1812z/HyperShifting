@@ -42,6 +42,21 @@ public final class NotificationOpenGatherMotion {
         return Math.round(fromRequest - PREPARE_DRAW_NS / 1_000_000f);
     }
 
+    /** Reject an empty/flat capture rather than replacing a live notification with it. */
+    public static boolean hasVisibleCardDetail(int[] argb) {
+        int opaque = 0;
+        int low = 255, high = 0;
+        for (int pixel : argb) {
+            if ((pixel >>> 24) < 128) continue;
+            int y = (((pixel >>> 16) & 255) * 77 + ((pixel >>> 8) & 255) * 150
+                    + (pixel & 255) * 29) >>> 8;
+            low = Math.min(low, y);
+            high = Math.max(high, y);
+            opaque++;
+        }
+        return opaque >= argb.length / 3 && high - low >= 18;
+    }
+
     public static boolean valid(PillRect rect) {
         return rect != null && Float.isFinite(rect.left) && Float.isFinite(rect.right)
                 && Float.isFinite(rect.top) && Float.isFinite(rect.bottom)

@@ -21,7 +21,7 @@ namespace {
 constexpr size_t kSize = 80;
 constexpr char kTemp[] = "hypershifting-open-native-v1.tmp";
 constexpr char kFinal[] = "hypershifting-open-native-v1.log";
-constexpr std::array<const char*, 35> kLabels{
+constexpr std::array<const char*, 39> kLabels{
     "native_entry", "backend_unsupported", "launcher_image_missing", "launcher_image_rejected",
     "hook_guard_rejected", "hooks_installed", "continue_open", "open_start",
     "reply_rejected", "pending_layer", "layer_claimed", "layer_expired",
@@ -30,8 +30,9 @@ constexpr std::array<const char*, 35> kLabels{
     "host_unavailable", "genie_live_fallback", "end_timing", "stock_background_held",
     "live_self_blur", "reveal_pose", "near_fullscreen_pose", "timing_plan", "raw_open_masked", "overlap_plan",
     "projection_frames", "projection_worker", "projection_latch", "projection_startup", "projection_pool",
+    "native_finish_probe", "native_transition_finish", "native_element_end", "stock_background_clear",
 };
-static_assert(kLabels.size() == static_cast<size_t>(OpenDiag::ProjectionPool) + 1);
+static_assert(kLabels.size() == static_cast<size_t>(OpenDiag::StockBackgroundClear) + 1);
 
 struct Event {
     int64_t ns;
@@ -42,6 +43,8 @@ struct Event {
 
 std::atomic<bool> started{false};
 std::atomic<bool> active{false};
+std::atomic<int64_t> lastOpenArmedNs{};
+std::atomic<int> finishProbeMask{-1};
 bool globalLauncher{};
 pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
@@ -96,7 +99,8 @@ void publish(const std::array<Event, kSize>& entries, uint64_t end) {
     if (file >= 0) {
         char data[6400];
         size_t offset = static_cast<size_t>(snprintf(data, sizeof(data),
-                            "schema=1 component=home pid=%d\n", getpid()));
+                            "schema=1 component=home pid=%d finish_probe_mask=%d\n",
+                            getpid(), finishProbeMask.load(std::memory_order_relaxed)));
         const uint64_t first = end > kSize ? end - kSize : 0;
         for (uint64_t i = first; i < end; ++i) {
             const auto& e = entries[i % kSize];
@@ -141,6 +145,17 @@ void initOpenDiagnostic(bool globalHome) {
     active.store(true, std::memory_order_release);
 }
 
+void noteNativeOpenTransitionFinish(int kind, int site) {
+    const auto armed = lastOpenArmedNs.load(std::memory_order_acquire);
+    const auto age = stamp() - armed;
+    // OEM completion may arrive just after the element-end Binder had already
+    // cleared our flight. Record timing close to the same opening only.
+    if (armed && age >= 0 && age <= 1'500'000'000LL) {
+        noteOpenDiag(OpenDiag::NativeTransitionFinish, kind * 16 + site,
+                     static_cast<int>(age / 1'000'000));
+    }
+}
+
 bool openDiagnosticEnabled() {
     return active.load(std::memory_order_acquire);
 }
@@ -149,6 +164,10 @@ void noteOpenDiag(OpenDiag phase, int a, int b) {
     if (!active.load(std::memory_order_acquire)) return;
     if (static_cast<size_t>(phase) >= kLabels.size()) return;
     const auto ns = stamp();
+    if (phase == OpenDiag::OpenArmed) lastOpenArmedNs.store(ns, std::memory_order_release);
+    if (phase == OpenDiag::NativeFinishProbe) {
+        finishProbeMask.store(a | (b << 1), std::memory_order_relaxed);
+    }
     pthread_mutex_lock(&lock);
     ring[revision++ % kSize] = {ns, phase, a, b};
     pthread_cond_signal(&changed);

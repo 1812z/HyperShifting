@@ -41,6 +41,10 @@ enum class OpenDiag : uint8_t {
     ProjectionLatch,
     ProjectionStartup,
     ProjectionPool,
+    NativeFinishProbe,
+    NativeTransitionFinish,
+    NativeElementEnd,
+    StockBackgroundClear,
 };
 
 enum class OpenFrameStat { Fresh, Held, Drawn, Busy, Latched };
@@ -51,6 +55,7 @@ bool openDiagnosticEnabled();
 void noteOpenDiag(OpenDiag phase, int a = 0, int b = 0);
 void noteOpenCadence(uint64_t generation, OpenFrameStat stat, int64_t latchNs = 0);
 void noteOpenCadenceEnd(uint64_t generation);
+void noteNativeOpenTransitionFinish(int kind, int site);
 #else
 inline void initOpenDiagnostic(bool) {}
 inline bool openDiagnosticEnabled() { return false; }

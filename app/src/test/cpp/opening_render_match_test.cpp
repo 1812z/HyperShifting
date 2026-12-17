@@ -5,7 +5,26 @@
 #include <cstdio>
 
 int main() {
+    island::GenieWarp feather{};
+    feather.opening = true;
+    feather.botY = 50.f;
+    feather.topWidth = 100.f;
+    feather.botWidth = 120.f;
+    feather.blurPx = 20.f;
+    assert(island::openingEdgeFeatherPx(feather) == 10.f);
+    feather.blurPx = 0.f;
+    assert(island::openingEdgeFeatherPx(feather) == 0.f);
+    feather.opening = false;
+    feather.blurPx = 20.f;
+    assert(island::openingEdgeFeatherPx(feather) == 0.f);
+    assert(island::openingHoldLimitMs(200.f, false, false) == 28.f);
     using namespace island;
+    assert(!openingCaptureExhausted(false, true, true, false));  // First blank may retry.
+    assert(!openingCaptureExhausted(false, false, true, true));  // Retry queued, old rejection.
+    assert(!openingCaptureExhausted(false, false, false, true)); // Worker importing retry.
+    assert(!openingCaptureExhausted(false, true, false, true));  // Valid retry.
+    assert(openingCaptureExhausted(false, true, true, true));    // Retry also blank.
+    assert(openingCaptureExhausted(true, false, false, true));   // Explicit failure.
     OpeningProjectionAdmission a;
     assert(a.allowsWarp(5));
     a.chooseLive(5);  // First visible frame used live fallback.
@@ -24,6 +43,8 @@ int main() {
     assert(openingHoldLimitMs(125.f) == 13.f);
     assert(openingHoldLimitMs(230.f) == 36.f);
     assert(openingHoldLimitMs(230.f, true) == 52.f);
+    assert(openingHoldLimitMs(230.f, true, true, 50) == 52.f);
+    assert(openingHoldLimitMs(230.f, true, true, 100) == 16.f);
     assert(openingHoldLimitMs(125.f, true) == 13.f);
     assert(openingHoldLimitMs(85.f, true) == 0.f);
     assert(openingProjectionLeadMs(8.33f) > 12.f);

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cmath>
 
 namespace island {
 
@@ -72,13 +73,43 @@ struct OpeningRate {
                           ((1.f - x) * tangent(i) - x * tangent(i + 1)), a, b);
     }
 
-    float iosPhase(float t, float durationScale = 1.f) const {
+    static float slowWidth(float t, float revealBudgetMs) {
+        // Nearly full size with approximately 400ms still to go. A short
+        // Home transition must retain at least 36% for initial emergence.
+        const float tail = revealBudgetMs > 0.f ? std::min(.64f, 400.f / revealBudgetMs) : .64f;
+        const float approach = 1.f - tail;
+        constexpr float nearWidth = .83f; // ~86% of the display; retain visible slow travel.
+        constexpr float exponent = 2.35f;
+        float widthProgress;
+        if (t < approach) {
+            const float x = t / approach;
+            const float ease = x * x * (3.f - 2.f * x);
+            // Match width velocity across the two phases, with no speed kink.
+            const float velocity = exponent * (1.f - nearWidth) / tail;
+            widthProgress = nearWidth * ease - velocity * approach * x * x * (1.f - x);
+        } else {
+            const float remaining = std::clamp((1.f - t) / tail, 0.f, 1.f);
+            widthProgress = 1.f - (1.f - nearWidth) * std::pow(remaining, exponent);
+        }
+        return widthProgress;
+    }
+
+    static float slowOpeningPhase(float t, float revealBudgetMs) {
+        const float widthProgress = slowWidth(t, revealBudgetMs);
+        // Invert the dominant width projection, reserving the final shape
+        // and opacity handoff for less than 0.5% of the visible size change.
+        const float rest = std::clamp((widthProgress - .995f) / .005f, 0.f, 1.f);
+        return .96f * (1.f - std::pow(std::max(0.f, 1.f - widthProgress), 1.f / 1.65f))
+                + .04f * rest * rest * (3.f - 2.f * rest);
+    }
+
+    float iosPhase(float t, float durationScale = 1.f, float revealBudgetMs = 0.f) const {
         const float u = std::clamp(t, 0.f, 1.f);
         const float slow = std::clamp(durationScale - 1.f, 0.f, 1.f);
-        // Keep the same measured sequence of poses. Slower modes spend their
-        // added time on the visible sweep, rather than on the nearly-full tail.
-        const float clock = u - .80f * slow * u * (1.f - u);
-        return referencePhase(remap(clock));
+        const float edited = remap(u);
+        const float reference = referencePhase(edited);
+        if (slow <= 0.f || edited == 0.f || edited == 1.f) return reference;
+        return reference + slow * (slowOpeningPhase(edited, revealBudgetMs) - reference);
     }
 };
 

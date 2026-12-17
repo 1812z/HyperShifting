@@ -51,6 +51,15 @@ public class NotificationOpenGatherMotionTest {
         assertEquals(300, NotificationOpenGatherMotion.nominalExpandedMs(Float.NaN));
     }
 
+    @Test public void rejectsMissingCardPixelsBeforeReplacingLiveContent() {
+        assertFalse(NotificationOpenGatherMotion.hasVisibleCardDetail(new int[91]));
+        int[] samples = new int[91];
+        java.util.Arrays.fill(samples, 0xff222222);
+        assertFalse(NotificationOpenGatherMotion.hasVisibleCardDetail(samples));
+        samples[42] = 0xffdddddd;
+        assertTrue(NotificationOpenGatherMotion.hasVisibleCardDetail(samples));
+    }
+
     @Test public void rejectsInvalidGeometryAndUsesSmallerCenteredFallback() {
         assertNull(NotificationOpenGatherMotion.compactTarget(null, null, 3f));
         assertNull(NotificationOpenGatherMotion.compactTarget(EXPANDED, null, Float.NaN));

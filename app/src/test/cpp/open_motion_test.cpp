@@ -103,13 +103,19 @@ void checkFunnel() {
             assert(seed.genie.blurPx == 0.f && seed.blurRadius == 0 && seed.displayBlurRadius == 0);
             assert(std::abs(seed.genie.topY - 96.f) < .01f);
             assert(std::abs(seed.genie.topCenterX - config.holeX) < .01f);
-            assert(std::abs(seed.genie.topWidth - seed.genie.botWidth) < .01f);
+            assert(seed.genie.topWidth < seed.genie.botWidth);
+            assert(seed.app.height >= 1.18f * seed.app.width &&
+                   seed.app.height <= 1.28f * seed.app.width);
+            const auto firstVisible = motion.sample(lead + .05f * (duration - lead));
+            assert(firstVisible.app.alpha > 0.f);
+            assert(firstVisible.app.height > firstVisible.app.width);
+            assert(firstVisible.genie.topWidth < firstVisible.genie.botWidth);
             // Geometry tests compare physical phase independently of the clock.
             const auto atPhase = [&](float target) {
                 float lo = 0.f, hi = 1.f;
                 for (int i = 0; i < 24; ++i) {
                     const float mid = .5f * (lo + hi);
-                    if (config.openingRate.iosPhase(mid, scale) < target) lo = mid;
+                    if (config.openingRate.iosPhase(mid, scale, duration - lead) < target) lo = mid;
                     else hi = mid;
                 }
                 return motion.sample(lead + .5f * (lo + hi) * (duration - lead));
@@ -278,8 +284,9 @@ void checkOpeningReferenceRate() {
     OpeningRate rate;
     assert(rate.iosPhase(0.f) == 0.f && rate.iosPhase(1.f) == 1.f);
     assert(rate.iosPhase(0.f, 2.f) == 0.f && rate.iosPhase(1.f, 2.f) == 1.f);
-    assert(rate.iosPhase(.75f, 2.f) < .82f && rate.iosPhase(.75f) > .87f);
-    assert(rate.iosPhase(.5f, 2.f) < rate.iosPhase(.5f));
+    assert(rate.iosPhase(.34f, 2.f, 600.f) < rate.iosPhase(.5f));
+    assert(rate.iosPhase(.75f) > .87f);
+    assert(rate.iosPhase(.15f, 2.f, 600.f) < rate.iosPhase(.15f));
     assert(std::abs(rate.iosPhase(3.f / 26.f) - .178f) < .001f);
     assert(std::abs(rate.iosPhase(5.f / 26.f) - .433f) < .001f);
     assert(std::abs(rate.iosPhase(.5f) - .735f) < .001f);
@@ -402,9 +409,9 @@ void checkVerifiedLeaseBudget() {
     const auto budget = motion.revealBudgetMs(startNs, requested);
     assert(motion.durationMs() == 615.f && budget == 425.f);
     const auto stillMoving = motion.sample(300.f, budget);
-    assert(stillMoving.app.width < .70f * kWidth && stillMoving.genie.active);
+    assert(stillMoving.app.width < .94f * kWidth && stillMoving.genie.active);
     assert(stillMoving.genie.botY > .30f * kHeight);
-    assert(motion.sample(166.f + .75f * budget, budget).app.width < .95f * kWidth);
+    assert(motion.sample(166.f + .75f * budget, budget).app.width < .995f * kWidth);
     const auto handoff = motion.sample(591.f, budget);
     assert(handoff.app.width == kWidth && !handoff.genie.active);
     config.provenLeashMs = 0.f;
@@ -438,13 +445,150 @@ void checkVerifiedLeaseBudget() {
     variable.record(secondOpen, 3 * second);
     assert(variable.safeMs(3 * second, true) == 549.f);
     variable.record(shortest, 4 * second);
-    assert(variable.safeMs(4 * second, true) == 624.f);
+    assert(variable.safeMs(4 * second, true) == 627.f);  // 651 ms real callbacks minus margin.
+    OpenLeashEvidence longLease;
+    auto longOpen = shortest;
+    longOpen.lastMs = 1265.f;
+    longOpen.endMs = 1286.f;
+    for (int i = 1; i <= 3; ++i) longLease.record(longOpen, i * second);
+    config.provenLeashMs = longLease.safeMs(3 * second, true);
+    motion.begin(config, anchor);
+    assert(motion.durationMs() == 1240.f);
+    for (int trigger : {10, 50, 100}) {
+        config.openTriggerPercent = trigger;
+        motion.begin(config, anchor);
+        const int64_t now = 10'000'000'000LL;
+        assert(motion.revealBudgetMs(now + 24'000'000LL, now) == 1000.f);
+        assert(motion.sample(config.gatherMs() + 999.f, 1000.f).app.width <= kWidth);
+        assert(motion.sample(config.gatherMs() + 1000.f, 1000.f).app.width == kWidth);
+    }
+    config.openTriggerPercent = 0;
+    motion.begin(config, anchor);
+    const float lead = config.gatherMs();
+    const float reveal = motion.revealBudgetMs(10'024'000'000LL, 10'000'000'000LL);
+    assert(reveal == 1000.f);
+    const auto widthAt = [&](float t) { return motion.sample(lead + t * reveal, reveal).app.width; };
+    const float tailStart = 1.f - 400.f / reveal;
+    assert(widthAt(.05f) - widthAt(0.f) < widthAt(.15f) - widthAt(.10f));
+    const float close = widthAt(tailStart);
+    assert(close > .83f * kWidth && close < .89f * kWidth);
+    const float p100 = widthAt(tailStart + 100.f / reveal);
+    const float p200 = widthAt(tailStart + 200.f / reveal);
+    const float p300 = widthAt(tailStart + 300.f / reveal);
+    const float endWidth = widthAt(1.f);
+    assert(p100 - close > p200 - p100 && p200 - p100 > p300 - p200 &&
+           p300 - p200 > endWidth - p300);
+    assert(endWidth == kWidth && endWidth - p300 > .002f * kWidth);
+    assert(endWidth - p300 < .01f * kWidth);
+    float previousWidth = 0.f;
+    bool reachedLiveTail = false;
+    for (int i = 0; i <= 1000; ++i) {
+        const auto current = motion.sample(lead + i, reveal);
+        assert(current.app.width + .02f >= previousWidth);
+        previousWidth = current.app.width;
+        if (!current.genie.active && current.app.width < kWidth - .1f) {
+            // A sharp, rectangular pose is handed onto a visible live app;
+            // completion can still keep changing actual app bounds.
+            assert(current.app.alpha == 1.f && current.genie.blurPx == 0.f);
+            assert(current.genie.topWidth == current.genie.botWidth);
+            reachedLiveTail = true;
+        }
+    }
+    assert(reachedLiveTail);
     assert(variable.safeMs(4 * second, false) == 611.f);
     std::puts("OpenMotion passed graded leash limits, expiry, recovery and visible 2x motion");
 }
 }  // namespace
 
+static void checkShellContinuation() {
+    OpenMotionConfig cfg{1440.f, 3200.f};
+    cfg.timeScale = 2.f;
+    cfg.cardTilt = cfg.hasGather = true;
+    cfg.gatherStartNs = 1000000000LL;
+    cfg.shellTaskId = 22;
+    cfg.provenLeashMs = 615.f;
+    OpenMotion m;
+    for (int trigger : {10, 50, 100}) {
+        cfg.openTriggerPercent = trigger;
+        cfg.shellTail = false;
+        m.begin(cfg, {});
+        assert(m.durationMs() == 615.f); // a ticket alone cannot extend Home time
+        cfg.shellTail = true;
+        m.begin(cfg, {});
+        float lead = cfg.gatherMs();
+        assert(std::abs(m.durationMs() - lead - 1000.f) < .01f);
+        assert(m.revealBudgetMs(1024000000LL, 1000000000LL) == 1000.f);
+        const auto early = m.sample(lead + 260, 1000);
+        assert(early.genie.active && early.genie.topWidth < early.genie.botWidth);
+        assert(early.genie.blurPx > 0);
+        float lastWidth = 0;
+        int moving = 0;
+        for (int frame = 0; frame <= 120; ++frame) {
+            float ms = frame * (1000.f / 120);
+            const auto pose = m.sample(lead + ms, 1000);
+            assert(pose.app.width >= lastWidth - .01f);
+            if (ms >= 420) {
+                assert(!pose.genie.active && pose.genie.alpha == 0.f && pose.genie.blurPx == 0.f);
+                assert(pose.app.alpha == 1.f && pose.genie.topWidth == pose.genie.botWidth);
+                const float sx = pose.app.width / cfg.screenWidth;
+                const float sy = sx;
+                assert(std::abs(pose.app.height / cfg.screenHeight - sy) < .00001f);
+                assert(std::abs(pose.app.stretchY * sx - sy) < .00001f);
+                if (pose.app.width > lastWidth) ++moving;
+            }
+            lastWidth = pose.app.width;
+        }
+        assert(moving >= 68);
+        assert(std::abs(m.sample(lead + 600, 1000).app.width / cfg.screenWidth - .8623f) < .00001f);
+        assert(m.sample(lead + 900, 1000).app.width < cfg.screenWidth - 5.f);
+        assert(lastWidth == cfg.screenWidth);
+    }
+    cfg.openTriggerPercent = 50;
+    cfg.shellTail = true;
+    float last = 0.f;
+    for (int n = 1000; n <= 2000; n += 50) {
+        cfg.timeScale = n / 1000.f;
+        m.begin(cfg, {});
+        const float ms = m.revealBudgetMs(1024000000LL, 1000000000LL, 12.f);
+        assert(ms > last && (n == 1000 || ms - last < 45.f));
+        last = ms;
+        if (n == 1900) {
+            assert(ms >= 920.f && ms <= 934.f);
+            const float lead = cfg.gatherMs();
+            assert(m.sample(lead + 400, ms).openingBackdropFraction > .5f);
+            assert(m.sample(lead + 460, ms).openingBackdropFraction < .1f);
+            const auto handoff = m.sample(lead + 534, ms);
+            assert(handoff.openingBackdropFraction == 0.f && handoff.openingBackdropTail);
+            assert(std::abs(handoff.app.width / cfg.screenWidth -
+                            handoff.app.height / cfg.screenHeight) < .00001f);
+            assert(handoff.app.stretchY == 1.f);
+            assert(std::abs(handoff.app.width / cfg.screenWidth - .19f -
+                            .81f * OpeningRate::slowWidth(534.f / ms, ms)) < .00001f);
+        }
+    }
+    assert(last == 1000.f);
+    cfg.shellTail = false;
+    cfg.timeScale = 1.f;
+    m.begin(cfg, {});
+    assert(m.durationMs() == 324.f);
+    std::puts("Shell continuation: continuous 1x-2x, uniform live window, clear backdrop before handoff");
+}
+
 int main() {
+    checkShellContinuation();
+    OpenMotionConfig config{1080.f, 2400.f};
+    config.cardTilt = config.hasGather = true;
+    config.openTriggerPercent = 50;
+    OpenMotion motion;
+    motion.begin(config, {});
+    const float gather = config.gatherMs();
+    constexpr float reveal = 240.f;
+    assert(motion.sample(gather, reveal).openingBackdropFraction == 0.f);
+    const auto emerging = motion.sample(gather + .15f * reveal, reveal);
+    assert(emerging.genie.blurPx > 0.f && emerging.openingBackdropFraction == 0.f);
+    const float rising = motion.sample(gather + .40f * reveal, reveal).openingBackdropFraction;
+    assert(rising > 0.f && rising < 1.f);
+    assert(motion.sample(gather + .60f * reveal, reveal).openingBackdropFraction == 1.f);
     checkOpenMotion();
     checkFunnel();
     checkSharedGatherDeadline();

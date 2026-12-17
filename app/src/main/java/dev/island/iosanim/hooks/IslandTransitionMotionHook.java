@@ -400,15 +400,20 @@ final class IslandTransitionMotionHook {
                         Object expanded = sym.mGetCurrentExpandedState.invoke(windowView);
                         if (expanded instanceof View view
                                 && sym.mExpandedToHiddenAnimation.getParameterTypes()[0].isInstance(view)) {
-                            if (isOpenTiltEnabled() && sym.mGetPkgName != null
+                            boolean prepared = false;
+                            if (isOpenTiltEnabled() && sym.mUpdateAppExpandedStateWhenAnimStart != null
+                                    && sym.mGetPkgName != null
                                     && sym.mGetPkgName.invoke(view) instanceof String pkg
                                     && (!(chain.getArg(3) instanceof Bundle request)
                                             || pkg.equals(request.getString("packageName", pkg)))) {
-                                note(prepareNotificationGather(sym, windowView, view, pkg)
-                                        ? GATHER_PREPARED : GATHER_UNAVAILABLE);
+                                prepared = prepareNotificationGather(sym, windowView, view, pkg);
+                                note(prepared ? GATHER_PREPARED : GATHER_UNAVAILABLE);
                             } else {
                                 note(GATHER_UNAVAILABLE);
                             }
+                            // Leave the actual card visible until the matched app-open event.
+                            // Only the fallback starts a stock collapse during position lookup.
+                            if (prepared) return result;
                             Object delegate = sym.mGetAnimatorDelegate.invoke(view);
                             if (delegate != null) {
                                 // Keep the real card animated while the launcher prepares the open.
@@ -416,7 +421,6 @@ final class IslandTransitionMotionHook {
                                 lastExpandedHiddenView = new WeakReference<>(view);
                                 lastExpandedHiddenAtMs = SystemClock.uptimeMillis();
                                 armOutgoingSelfBlur(sym, windowView, view, delegate);
-                                notificationGather.useNativeCollapse(view);
                                 sym.mExpandedToHiddenAnimation.invoke(delegate, view, false);
                                 note(NATIVE_COLLAPSE);
                                 host.log(Log.INFO, "Island expand: native animated collapse before open", null);
@@ -684,6 +688,8 @@ final class IslandTransitionMotionHook {
                 throw error;
             }
         }
+        // If a frozen notification wasn't ready, let the real card animate.
+        notificationGather.cancel();
         try {
             Object delegate = sym.mGetAnimatorDelegate.invoke(view);
             if (delegate != null) {
@@ -726,12 +732,6 @@ final class IslandTransitionMotionHook {
                 if (seed != null && ws.split == null && ws.single == null) {
                     seed.draw(canvas);
                 }
-            }
-            try {
-                notificationGather.draw(chain.getThisObject(), canvas);
-            } catch (Throwable error) {
-                notificationGather.cancel();
-                host.log(Log.WARN, "Expanded notification gather draw failed", error);
             }
         }
         return result;

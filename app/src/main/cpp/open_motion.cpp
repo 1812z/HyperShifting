@@ -13,7 +13,10 @@ constexpr float kOpenDurationMs = 480.f;
 // expose a verified duration setter, so do not promise the nominal duration
 // of the returning path. Target fullscreen before Home can take over.
 constexpr float kOpeningBaseMaxMs = 420.f;
-constexpr float kOpeningProvenMaxMs = 624.f;
+// The request is for visible window motion only. The absolute Home budget
+// additionally covers gather and bounded capture readiness, when observed.
+constexpr float kOpeningRequestedWindowMs = 1000.f;
+constexpr float kOpeningProvenTransitionMaxMs = 1240.f;
 constexpr float kOpeningOneXMs = 324.f;
 // Expanded 9262 openings on the verified frame path retained callbacks
 // for 643–701 ms on-device. Leave a margin instead of waiting for training
@@ -23,7 +26,7 @@ constexpr int64_t kLeaseEvidenceAgeNs = 10LL * 60 * 1'000'000'000;
 
 float openingTargetMs(float scale, float provenLeashMs) {
     const float s = std::clamp(scale, .5f, 2.f);
-    const float max = std::clamp(provenLeashMs, kOpeningBaseMaxMs, kOpeningProvenMaxMs);
+    const float max = std::clamp(provenLeashMs, kOpeningBaseMaxMs, kOpeningProvenTransitionMaxMs);
     return s <= 1.f ? 240.f + (s - .5f) * (kOpeningOneXMs - 240.f) * 2.f
                     : kOpeningOneXMs + (s - 1.f) * (max - kOpeningOneXMs);
 }
@@ -82,33 +85,62 @@ FlightFrame sampleOpeningFunnel(const OpenMotionConfig& c, const OpenAnchor& anc
     const float geometry = unit(u / .96f);
     const float expansion = 1.f - std::pow(1.f - geometry, 1.65f);
     const float relax = smooth(.04f, .31f, u) * (1.f - smooth(.59f, .96f, u));
-    const float width = w * (mix(.19f, 1.f, expansion) - .024f * relax);
+    // The Shell continuation has no capture or screenshots. Finish the neck,
+    // projection and self-blur while Home still owns the incoming task.
+    const float tailStyle = c.shellTail ? smooth(430.f, 540.f, revealDurationMs) : 0.f;
+    const float live = tailStyle * smooth(225.f, 390.f, revealMs);
+    const float sx = c.shellTail ? .19f + .81f * OpeningRate::slowWidth(
+            c.openingRate.remap(revealMs / revealDurationMs), revealDurationMs) : 1.f;
+    // The live foreground should never be stretched vertically. Keep the
+    // initial projection shape; converge to a uniformly scaled app below.
+    const float sy = sx;
+    const float space = 1.f - sy;
+    const float liveTop = std::min(.14f, space * (.42f - .30f * space)) * h;
+    const float width = w * mix(mix(.19f, 1.f, expansion) - .024f * relax, sx, live);
     const float inset = .028f * h * relax;
     const float headDrop = smooth(0.f, .15f, u) * (1.f - smooth(.16f, .91f, u));
-    const float top = start * (1.f - smooth(.22f, .96f, u)) + .100f * h * headDrop + .35f * inset;
+    const float top = mix(start * (1.f - smooth(.22f, .96f, u)) + .100f * h * headDrop
+                          + .35f * inset, liveTop, live);
     // Smooth the initial derivative to give the asynchronous projection
     // a usable first pose, then let the bottom move ahead of the width.
     const float fall = unit(1.065f * geometry * geometry / (geometry + .065f));
-    const float bottom = h - (h - start - .036f * h) * std::pow(1.f - fall, 4.5f) - 1.65f * inset;
-    const float height = bottom - top;
-    const float cx = mix(std::clamp(fromX, .4f * w, .6f * w), w * .5f, expansion);
+    // Emerge as a short vertical strip, not a horizontal card. Let the
+    // lower edge lead without changing the reference clock or final pose.
+    const float seedHeight = .19f * w * 1.23f;
+    const float bottom = h - (h - start - seedHeight) * std::pow(1.f - fall, 4.5f) - 1.65f * inset;
+    const float height = mix(bottom - top, sy * h, live);
+    const float cx = mix(std::clamp(fromX, .4f * w, .6f * w), w * .5f, mix(expansion, 1.f, live));
     const float screenCorner = c.screenCornerRadius > 0.f ? c.screenCornerRadius : .095f * w;
-    const float radius = std::min({width * .5f, height * .5f, mix(.085f * w, screenCorner, expansion)});
+    const float radius = std::min({width * .5f, height * .5f, mix(.085f * w, screenCorner, mix(expansion, 1.f, live))});
     const float alpha = smooth(0.f, std::min(35.f * c.scale(), .19f * revealDurationMs), revealMs);
     // The incoming window starts already out of focus at the exact setting.
     // Clear it well before the overlay blends into the sharp live app.
     const float peak = std::clamp(c.initialBlur * w * .020f, 0.f, 150.f);
-    const float blur = alpha > 0.f ? peak * (1.f - smooth(.10f, .78f, u)) : 0.f;
+    const float blur = alpha > 0.f ? peak * (1.f - smooth(.10f, .78f, u)) * (1.f - live) : 0.f;
 
     FlightFrame out{};
+    // Count from the actual reveal, not the click or the outgoing card.
+    const float stockBackdrop = smooth(.20f, .58f, revealMs / revealDurationMs);
+    // Blur belongs to Home's wrapper. Ease to clear before Shell owns the task.
+    const float handoffBackdrop = smooth(.20f * revealDurationMs, .33f * revealDurationMs, revealMs)
+            * (1.f - smooth(360.f, 480.f, revealMs));
+    out.openingBackdropFraction = mix(stockBackdrop, handoffBackdrop, tailStyle);
+    out.openingBackdropTail = tailStyle == 1.f;
     out.app = {cx - .5f * width, top, width, height, radius, alpha, 0.f, 0.f, 0.f, 1.f, 0.f};
     // Close the top/bottom width difference before blending into the live app.
-    const float taper = .24f * smooth(0.f, .24f, u) * (1.f - smooth(.38f, .91f, u));
-    const float neck = width * (1.f - taper);
-    const float fade = 1.f - smooth(.91f, .985f, u);
+    const float taper = mix(.055f, .24f, smooth(0.f, .24f, u)) * (1.f - smooth(.38f, .91f, u));
+    const float neck = width * (1.f - taper * (1.f - live));
+    // During deliberately slowed openings the final geometry is already
+    // rectangular and sharp. Blend onto the live app sooner, in the same
+    // transaction, rather than redraw captured pixels through the slow tail.
+    // The live surface still samples the full opening curve to its deadline.
+    const float slow = unit(c.scale() - 1.f);
+    const float overlayEnd = mix(.985f, .955f, slow);
+    const float fade = mix(1.f - smooth(.91f, overlayEnd, u),
+                           1.f - smooth(390.f, 420.f, revealMs), tailStyle);
     // Do not request the display blur layer in this mode. It would blur
     // everything behind the app, including the outgoing notification.
-    out.genie = {u < .985f, top, top + height, cx, neck, cx, width, radius, alpha * fade,
+    out.genie = {fade > 0.f, top, top + height, cx, neck, cx, width, radius, alpha * fade,
                  0.f, 1.f, true, blur, peak};
     return out;
 }
@@ -119,7 +151,7 @@ void OpenLeashEvidence::record(const OpenLeashSample& s, int64_t now) {
     if (!s.oemEnd || now <= 0) return; // No timeout, cancellation, or app switch evidence.
     if (!(s.frames >= 24 && s.firstMs >= 0.f && s.firstMs <= 80.f &&
           s.lastMs >= s.firstMs && s.lastMs <= s.endMs && s.endMs - s.lastMs <= 50.f &&
-          s.endMs <= 900.f && s.longestGapMs <= 55.f)) return;
+          s.endMs <= 1420.f && s.longestGapMs <= 55.f)) return;
     // A real early OEM end is a ceiling, not proof that every follow-up
     // needs the generic 420 ms schedule. Keep a bounded measured fallback.
     constexpr float verifiedSafetyMs = 24.f;
@@ -159,7 +191,7 @@ float OpenLeashEvidence::safeMs(int64_t now, bool verifiedExpanded) const {
     // a margin of roughly three 120 Hz frames on the verified route.
     const float shortest = *std::min_element(recentSpans_.begin(), recentSpans_.end());
     const float margin = verifiedExpanded ? 24.f : 40.f;
-    return std::clamp(shortest - margin, kOpeningBaseMaxMs, kOpeningProvenMaxMs);
+    return std::clamp(shortest - margin, kOpeningBaseMaxMs, kOpeningProvenTransitionMaxMs);
 }
 
 void OpenMotion::begin(const OpenMotionConfig& config, const OpenAnchor& anchor) {
@@ -168,6 +200,7 @@ void OpenMotion::begin(const OpenMotionConfig& config, const OpenAnchor& anchor)
 }
 
 float OpenMotion::durationMs() const {
+    if (config_.shellTail) return config_.gatherMs() + revealBudgetMs(0, 0);
     return config_.cardTilt ? openingTargetMs(config_.scale(), config_.provenLeashMs)
                             : kOpenDurationMs * config_.scale();
 }
@@ -180,11 +213,19 @@ int64_t OpenMotion::startNs(int64_t firstFrameNs, int64_t requestedNs) const {
     return std::max(anchor, firstFrameNs - leadNs);
 }
 
-float OpenMotion::revealBudgetMs(int64_t startedNs, int64_t requestedNs) const {
+float OpenMotion::revealBudgetMs(int64_t startedNs, int64_t requestedNs,
+                                 float captureWaitMs) const {
+    if (config_.shellTail) {
+        const float commonLead = (config_.gatherMs() + captureWaitMs +
+                std::max(0.f, (startedNs - requestedNs) / 1e6f));
+        const float base = std::clamp(kOpeningOneXMs - commonLead, 90.f, kOpeningOneXMs);
+        return std::round(mix(base, kOpeningRequestedWindowMs, unit(config_.scale() - 1.f)));
+    }
     const float sinceRequest = (startedNs - requestedNs) / 1e6f;
     const float lead = config_.gatherMs();
     const float desired = durationMs() - lead;
-    return std::clamp(desired - sinceRequest, 0.f, desired);
+    const float hardLimit = std::min(desired, kOpeningRequestedWindowMs);
+    return std::clamp(desired - sinceRequest, 0.f, hardLimit);
 }
 
 FlightFrame OpenMotion::sample(float elapsedMs, float revealBudgetMs) const {
@@ -194,7 +235,7 @@ FlightFrame OpenMotion::sample(float elapsedMs, float revealBudgetMs) const {
         const float duration = revealBudgetMs > 0.f ? revealBudgetMs : durationMs() - lead;
         return sampleOpeningFunnel(config_, anchor_,
                                    config_.openingRate.iosPhase(unit(revealMs / duration),
-                                                                 config_.scale()),
+                                                                 config_.scale(), duration),
                                    revealMs, duration);
     }
     const float screenWidth = config_.screenWidth;

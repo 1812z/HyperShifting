@@ -35,6 +35,25 @@ int main(int argc, char** argv) {
         assert(blur.holdClear(data.data(), true) == 0 && read() == 0);
     }
     assert(read() == 34);
+    {
+        island::ScopedStockOpeningBlur blur;
+        assert(blur.applyFraction(data.data(), true, 1.f) == 0 && read() == 34);
+        assert(blur.applyFraction(data.data(), true, .5f) == 34 && read() == 17);
+    }
+    assert(read() == 34);
+    data[0x28] = 0; // OEM no longer sends an update, old radius may still be displayed.
+    {
+        island::ScopedStockOpeningBlur continuation;
+        assert(continuation.applyFraction(data.data(), true, .15f, 34) == 34);
+        assert(data[0x28] == 1 && read() == 5);
+    }
+    assert(data[0x28] == 0 && read() == 34);
+    {
+        island::ScopedStockOpeningBlur clear;
+        assert(clear.applyFraction(data.data(), true, 0.f, 34) == 34);
+        assert(data[0x28] == 1 && read() == 0);
+    }
+    assert(data[0x28] == 0 && read() == 34);
     data[0x28] = 2;
     island::ScopedStockOpeningBlur rejected;
     assert(rejected.holdClear(data.data(), true) == 0 && read() == 34);

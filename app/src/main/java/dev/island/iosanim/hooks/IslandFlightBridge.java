@@ -74,6 +74,7 @@ final class IslandFlightBridge {
     private final DeferredExpandCoordinator coordinator;
     private final boolean canDeferHomeCompletion;
     private final IslandTransitionMotionHook transitionHook;
+    private final OpeningShellTail shellTail;
     private Field fCurrentPlugin;
     private Method mStateFlowGetValue;
     private volatile boolean pluginAttachAttempted;
@@ -122,6 +123,7 @@ final class IslandFlightBridge {
             position.unhook();
             throw error;
         }
+        shellTail = OpeningShellTail.install(host, loader);
         canDeferHomeCompletion = installHomeCompletionGuard(controller.getReturnType());
         installPluginLifecycleHooks(pluginControllerClass);
     }
@@ -293,7 +295,10 @@ final class IslandFlightBridge {
         }
         String event = chain.getArg(0) instanceof String s ? s : null;
         if (event != null) switch (event) {
-            case "request_open_position" -> note(OEM_POSITION_REQUEST);
+            case "request_open_position" -> {
+                if (shellTail != null) shellTail.expect();
+                note(OEM_POSITION_REQUEST);
+            }
             case "open_app_start" -> note(OEM_OPEN_START);
             case "app_open_anim_start" -> note(OEM_APP_OPEN_START);
             case "open_app_no_anim" -> note(OEM_OPEN_NO_ANIMATION);
@@ -303,6 +308,10 @@ final class IslandFlightBridge {
         }
         if (Boolean.TRUE.equals(chain.getArg(1))) return chain.proceed();
         boolean isInterrupted = Boolean.TRUE.equals(chain.getArg(2));
+        if (shellTail != null && ("open_app_no_anim".equals(event) || "open_app_error".equals(event)
+                || "open_app_timeout".equals(event) || "request_close_position".equals(event))) {
+            shellTail.cancel();
+        }
         Bundle request = chain.getArg(3) instanceof Bundle b ? b : null;
         String pkg = request == null ? null : request.getString("packageName");
 
@@ -363,6 +372,24 @@ final class IslandFlightBridge {
     private Object onTransaction(XposedInterface.Chain chain) throws Throwable {
         int code = (int) chain.getArg(0);
         int flags = (int) chain.getArg(3);
+        if (shellTail != null) {
+            if (code == OpeningShellTail.SIGNAL) {
+                try {
+                    if (Binder.getCallingUid() != homeUid || homeUid <= 0
+                            || (flags & IBinder.FLAG_ONEWAY) == 0
+                            || !(chain.getThisObject() instanceof Binder proxy)
+                            || !INTERFACE.equals(proxy.getInterfaceDescriptor())
+                            || !(chain.getArg(1) instanceof Parcel p)) return Boolean.FALSE;
+                    p.enforceInterface(INTERFACE);
+                    return p.dataAvail() == 32 && p.readInt() == OpeningShellTail.MAGIC
+                            && shellTail.confirm(p.readLong(), p.readLong(), p.readInt(), p.readInt(),
+                                    p.readInt());
+                } catch (Throwable ignored) { return Boolean.FALSE; }
+            }
+            if (code == CONTINUE_OPEN) shellTail.expect();
+            if ((code == 61 || code == CLOSE_START || code == 67 || code == 68)
+                    && Binder.getCallingUid() == homeUid && homeUid > 0) shellTail.cancel();
+        }
         if (code == EXPAND_TRIGGER) {
             return handleExpandSignal(chain);
         }
@@ -510,12 +537,20 @@ final class IslandFlightBridge {
                 for (int sample : openRate.toFixedPointSamples()) reply.writeInt(sample);
             }
             if (gather != null) {
+                if (durationPermille > 1000 && shellTail != null) {
+                    int task = shellTail.offer(gather.packageName, requestUserId(request, gather.packageName),
+                            display, gatherStartNs, cornerRadius, openRate, durationPermille);
+                    if (task > 0) {
+                        reply.writeInt(OpeningShellTail.MAGIC);
+                        reply.writeInt(task);
+                    }
+                }
                 // Extension before the unchanged v4 tail, so a resident old
                 // desktop can still parse v4 until its process is reloaded.
                 reply.writeInt(0x4F56524C); // OVRL
                 reply.writeInt(IslandPrefs.readOpenTriggerPercent(prefs));
-                long collapseNs = gather.nativeCollapseStartedNs;
-                reply.writeLong(collapseNs > 0L ? collapseNs : gatherStartNs);
+                // The visual gather and Home reveal share one real draw clock.
+                reply.writeLong(gatherStartNs);
             }
             reply.writeInt(OPEN_ANIM_MAGIC);
             reply.writeInt(4);

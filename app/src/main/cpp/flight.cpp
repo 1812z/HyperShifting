@@ -13,6 +13,7 @@
 #include <ctime>
 #include <fcntl.h>
 #include <mutex>
+#include <memory>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -103,6 +104,7 @@ struct OpenFlight {
     FlightGate gate;
     OpenMotionConfig config;
     OpenMotion motion;
+    std::shared_ptr<AIBinder> tailProxy;
     int64_t requested{};
     int64_t started{};
     int64_t firstSample{}, lastSample{}, maxInterval{};
@@ -204,6 +206,17 @@ bool readOpenConfig(const AParcel* parcel, OpenMotionConfig& config, bool& log) 
                     }
                 }
             }
+            // Prefix OVRL with an optional task ticket. Old launchers simply
+            // ignore the extension; no confirmation means Shell stays untouched.
+            int32_t ticket[2]{};
+            if (config.openTriggerPercent && r.timeScale > 1000 &&
+                size >= len + optionalTail + 12 &&
+                AParcel_marshal(parcel, reinterpret_cast<uint8_t*>(ticket),
+                                size - len - optionalTail - 8, 8) == STATUS_OK &&
+                ticket[0] == 0x54414c32 && ticket[1] > 0) {
+                optionalTail += 8;
+                config.shellTaskId = ticket[1];
+            }
             RateSuffix openRate{};
             constexpr int32_t rateSize = sizeof(RateSuffix);
             if (version == 4 && size >= len + optionalTail + rateSize + 4 &&
@@ -246,7 +259,7 @@ void finishOpenLocked(const char* reason) {
     const uint64_t gen = openFlight.gate.generation;
     openActive.store(false, std::memory_order_release);
     const int64_t end = gen ? monotonicNanos() : 0;
-    if (gen && openFlight.stockTimingEligible) {
+    if (gen && openFlight.stockTimingEligible && !openFlight.config.shellTail) {
         const bool oemEnd = std::strcmp(reason, "oem_open_end") == 0 ||
                             std::strcmp(reason, "oem_finish") == 0;
         const auto& g = openFlight.gate;
@@ -660,7 +673,7 @@ bool parseIslandOpen(const AParcel* reply, OpenMotionConfig& config, bool& log) 
 }
 
 bool startIslandOpen(const OpenMotionConfig& config, bool log, const LauncherElement& element,
-                     int64_t acceptedNs) {
+                     int64_t acceptedNs, AIBinder* proxy, int32_t taskId) {
     if (element.appLayerId < 0 || element.appLayerId == element.layerId) return false;
     DeferredRelease release;
     {
@@ -670,6 +683,12 @@ bool startIslandOpen(const OpenMotionConfig& config, bool log, const LauncherEle
         openFlight.config = config;
         openFlight.stockTimingEligible = config.cardTilt && isVerifiedOpening9262();
         if (openFlight.stockTimingEligible) {
+            if (proxy && config.gatherStartNs > 0 && config.scale() > 1.f && config.hasGather &&
+                config.openTriggerPercent > 0 && taskId > 0 && taskId == config.shellTaskId) {
+                AIBinder_incStrong(proxy);
+                openFlight.tailProxy = std::shared_ptr<AIBinder>(proxy, AIBinder_decStrong);
+                openFlight.config.shellTail = true;
+            }
             openFlight.config.provenLeashMs =
                     openLeashEvidence[config.hasGather].safeMs(acceptedNs, config.hasGather);
         }
@@ -775,11 +794,13 @@ bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth
     const float lead = openFlight.config.gatherMs();
     float sampleAt = elapsedMs;
     float remainingGather = lead - elapsedMs;
-    if (openFlight.config.cardTilt && openFlight.config.hasGather && remainingGather <= 0.f &&
+    if (openFlight.config.cardTilt && remainingGather <= 0.f &&
         !openFlight.revealCommitted) {
         const auto prepared = openingGeniePreparation(generation);
         const float limit = openingHoldLimitMs(openFlight.revealBudgetMs,
-                                                    openFlight.config.openTriggerPercent > 0);
+                                                    openFlight.config.openTriggerPercent > 0,
+                                                    openFlight.config.hasGather,
+                                                    openFlight.config.openTriggerPercent);
         const float waited = -remainingGather;
         if (prepared == OpeningGeniePreparation::Pending && waited < limit) {
             // Keep the app hidden for a short in-flight capture, not for a
@@ -789,11 +810,16 @@ bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth
             remainingGather = limit - waited;
         } else {
             if (openFlight.holdingReveal) openFlight.revealDelayMs = std::min(waited, limit);
+            if (openFlight.config.shellTail) {
+                openFlight.revealBudgetMs = openFlight.motion.revealBudgetMs(
+                        openFlight.started, openFlight.requested, openFlight.revealDelayMs);
+            }
             openFlight.revealCommitted = true;
         }
     }
     const float sampled = sampleAt - openFlight.revealDelayMs;
-    const float budget = openFlight.revealBudgetMs - openFlight.revealDelayMs;
+    const float budget = openFlight.revealBudgetMs -
+            (openFlight.config.shellTail ? 0.f : openFlight.revealDelayMs);
     *output = openFlight.motion.sample(sampled, budget);
     output->openingRevealInMs = remainingGather;
     if (openFlight.config.cardTilt) {
@@ -820,7 +846,7 @@ bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth
         if (!openFlight.loggedRevealPose) {
             openFlight.loggedRevealPose = true;
             noteOpenDiag(OpenDiag::RevealPose, at,
-                         static_cast<int>(openFlight.revealBudgetMs - openFlight.revealDelayMs));
+                         static_cast<int>(budget));
         }
         if (!openFlight.loggedNearFullscreenPose &&
             output->app.width >= .95f * openFlight.gate.screenWidth &&
@@ -844,6 +870,40 @@ bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth
     return true;
 }
 
+// Once, on the first sharp live frame. No crossing process boundaries
+// under the motion mutex and no retained app surface or activity objects.
+void confirmLiveTail(uint64_t generation) {
+    std::shared_ptr<AIBinder> proxy;
+    int64_t epoch{}, reveal{};
+    int32_t layer{}, task{}, windowMs{};
+    {
+        std::lock_guard lock(stateLock);
+        auto& f = openFlight;
+        if (!f.tailProxy || generation != f.gate.generation || !f.revealCommitted ||
+            f.revealBudgetMs < 540.f) return;
+        proxy = std::move(f.tailProxy);
+        epoch = f.config.gatherStartNs;
+        reveal = f.started + static_cast<int64_t>((f.config.gatherMs() + f.revealDelayMs) * 1e6f);
+        layer = f.gate.appLayerId;
+        task = f.config.shellTaskId;
+        windowMs = static_cast<int32_t>(f.revealBudgetMs);
+    }
+    AParcel* in = nullptr;
+    if (AIBinder_prepareTransaction(proxy.get(), &in) != STATUS_OK || !in) return;
+    if (AParcel_writeInt32(in, 0x54414c32) != STATUS_OK ||
+        AParcel_writeInt64(in, epoch) != STATUS_OK ||
+        AParcel_writeInt64(in, reveal) != STATUS_OK ||
+        AParcel_writeInt32(in, task) != STATUS_OK ||
+        AParcel_writeInt32(in, layer) != STATUS_OK ||
+        AParcel_writeInt32(in, windowMs) != STATUS_OK) {
+        AParcel_delete(in);
+        return;
+    }
+    AParcel* out = nullptr;
+    AIBinder_transact(proxy.get(), 0x00495354, &in, &out, FLAG_ONEWAY);
+    if (out) AParcel_delete(out);
+}
+
 bool shouldMaskRawOpeningLayer(uint64_t generation, int32_t layer) {
     std::lock_guard lock(stateLock);
     if (!openActive.load(std::memory_order_relaxed) ||
@@ -855,7 +915,8 @@ bool shouldMaskRawOpeningLayer(uint64_t generation, int32_t layer) {
     return maskRawOpeningLayer(config.cardTilt, config.hasGather, openFlight.revealCommitted,
                                layer, gate.appLayerId, gate.elementLayerId, monotonicNanos(),
                                anchor, config.gatherMs(), openingHoldLimitMs(
-                                       openFlight.revealBudgetMs, config.openTriggerPercent > 0));
+                                       openFlight.revealBudgetMs, config.openTriggerPercent > 0,
+                                       config.hasGather, config.openTriggerPercent));
 }
 
 void noteOpenGenieFrame(uint64_t generation, bool presented) {

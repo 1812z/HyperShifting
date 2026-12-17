@@ -610,6 +610,7 @@ uniform float uCropTop;
 uniform float uCropH;
 uniform float uBlurPx;
 uniform float uOpening;
+uniform float uEdgeFeather;
 out vec4 fragColor;
 void main() {
     float H = max(uBotY - uTopY, 1.0);
@@ -636,14 +637,36 @@ void main() {
     float sdRaw = length(max(vec2(qx, qy), 0.0)) + min(max(qx, qy), 0.0) - r;
     float edgeWeight = smoothstep(-2.0, 2.0, qx - qy);
     float invScale = mix(1.0, inversesqrt(1.0 + slope * slope), edgeWeight);
-    float coverage = 1.0 - smoothstep(-0.6, 0.6, sdRaw * invScale);
-    float texU = clamp(0.5 + dx / (2.0 * hw), 0.0, 1.0);
-    float texV = clamp(uCropTop + v * uCropH, 0.0, 1.0);
-    vec2 uv = vec2(texU, texV);
+    float sd = sdRaw * invScale;
+    float coverage = 1.0 - smoothstep(-0.6, 0.6, sd);
+    vec2 rawUV = vec2(0.5 + dx / (2.0 * hw), uCropTop + v * uCropH);
+    vec2 uv = clamp(rawUV, 0.0, 1.0);
+    if (uOpening > 0.5 && uBlurPx > 0.0) {
+        // Blur premultiplied window color and coverage together, like
+        // filtering the already-composed card. Never sample the backdrop.
+        vec2 pos = max(vec2(qx, qy), 0.0);
+        vec2 outward = dot(pos, pos) > 1e-6 ? normalize(pos)
+                    : (qx > qy ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
+        vec2 normal = normalize(vec2(outward.x * signX,
+                                outward.y * (dy < 0.0 ? -1.0 : 1.0) - outward.x * slope));
+        float aa = 0.6 + 0.60 * uEdgeFeather;
+        vec4 acc = vec4(0.0);
+        for (int iy = -1; iy <= 1; ++iy) {
+            for (int ix = -1; ix <= 1; ++ix) {
+                vec2 tap = vec2(float(ix), float(iy)) * uEdgeFeather;
+                float dEdge = sd + dot(tap, normal);
+                float mask = 1.0 - smoothstep(-aa, aa, dEdge);
+                float weight = (ix == 0 ? 2.0 : 1.0) * (iy == 0 ? 2.0 : 1.0);
+                vec2 sampleUV = clamp(rawUV + tap * vec2(0.5 / hw, uCropH / H), 0.0, 1.0);
+                acc += texture(uTex, sampleUV) * (mask * weight);
+            }
+        }
+        fragColor = acc * (0.0625 * uAlpha);
+        return;
+    }
     vec4 texel = texture(uTex, uv);
     if (uBlurPx > 0.0) {
-        // Nine taps in source UVs. Keep the silhouette sharp while the
-        // image inside it clears; the hidden app's blur does not reach OES.
+        // Content blur is independent of the feathered silhouette.
         vec2 d = min(vec2(0.04), uBlurPx * vec2(0.5 / hw, uCropH / H) * 0.44);
         vec2 x = vec2(d.x, 0.0);
         vec2 y = vec2(0.0, d.y);
@@ -685,6 +708,7 @@ uniform float uCropTop;
 uniform float uCropH;
 uniform float uBlurPx;
 uniform float uOpening;
+uniform float uEdgeFeather;
 void main() {
     float H = max(uBotY - uTopY, 1.0);
     float v = clamp((vScreenPos.y - uTopY) / H, 0.0, 1.0);
@@ -710,14 +734,36 @@ void main() {
     float sdRaw = length(max(vec2(qx, qy), 0.0)) + min(max(qx, qy), 0.0) - r;
     float edgeWeight = smoothstep(-2.0, 2.0, qx - qy);
     float invScale = mix(1.0, inversesqrt(1.0 + slope * slope), edgeWeight);
-    float coverage = 1.0 - smoothstep(-0.6, 0.6, sdRaw * invScale);
-    float texU = clamp(0.5 + dx / (2.0 * hw), 0.0, 1.0);
-    float texV = clamp(uCropTop + v * uCropH, 0.0, 1.0);
-    vec2 uv = vec2(texU, texV);
+    float sd = sdRaw * invScale;
+    float coverage = 1.0 - smoothstep(-0.6, 0.6, sd);
+    vec2 rawUV = vec2(0.5 + dx / (2.0 * hw), uCropTop + v * uCropH);
+    vec2 uv = clamp(rawUV, 0.0, 1.0);
+    if (uOpening > 0.5 && uBlurPx > 0.0) {
+        // Blur premultiplied window color and coverage together, like
+        // filtering the already-composed card. Never sample the backdrop.
+        vec2 pos = max(vec2(qx, qy), 0.0);
+        vec2 outward = dot(pos, pos) > 1e-6 ? normalize(pos)
+                    : (qx > qy ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
+        vec2 normal = normalize(vec2(outward.x * signX,
+                                outward.y * (dy < 0.0 ? -1.0 : 1.0) - outward.x * slope));
+        float aa = 0.6 + 0.60 * uEdgeFeather;
+        vec4 acc = vec4(0.0);
+        for (int iy = -1; iy <= 1; ++iy) {
+            for (int ix = -1; ix <= 1; ++ix) {
+                vec2 tap = vec2(float(ix), float(iy)) * uEdgeFeather;
+                float dEdge = sd + dot(tap, normal);
+                float mask = 1.0 - smoothstep(-aa, aa, dEdge);
+                float weight = (ix == 0 ? 2.0 : 1.0) * (iy == 0 ? 2.0 : 1.0);
+                vec2 sampleUV = clamp(rawUV + tap * vec2(0.5 / hw, uCropH / H), 0.0, 1.0);
+                acc += texture2D(uTex, sampleUV) * (mask * weight);
+            }
+        }
+        gl_FragColor = acc * (0.0625 * uAlpha);
+        return;
+    }
     vec4 texel = texture2D(uTex, uv);
     if (uBlurPx > 0.0) {
-        // Nine taps in source UVs. Keep the silhouette sharp while the
-        // image inside it clears; the hidden app's blur does not reach OES.
+        // Content blur is independent of the feathered silhouette.
         vec2 d = min(vec2(0.04), uBlurPx * vec2(0.5 / hw, uCropH / H) * 0.44);
         vec2 x = vec2(d.x, 0.0);
         vec2 y = vec2(0.0, d.y);
@@ -907,10 +953,7 @@ public:
     }
 
     OpeningGeniePreparation openingPreparation(uint64_t generation) {
-        if (!ready_ || !display_.txSetBufferWithRelease ||
-            openingFailedCaptureGen_.load(std::memory_order_acquire) == generation ||
-            (openingRejectedCaptureGen_.load(std::memory_order_acquire) == generation &&
-             openingRetriedGen_.load(std::memory_order_acquire) == generation)) {
+        if (!ready_ || !display_.txSetBufferWithRelease) {
             return OpeningGeniePreparation::Unavailable;
         }
         if (lastStartedGen_.load(std::memory_order_acquire) != generation) {
@@ -920,8 +963,19 @@ public:
         }
         const int64_t now = monotonicNanos();
         std::lock_guard lock(stateLock_);
-        if (renderRes_.ok && renderRes_.ahb && renderRes_.generation == generation &&
-            now - renderRes_.queuedNs <= 34'000'000) return OpeningGeniePreparation::Ready;
+        // Check under the same lock that queues recapture. Acquire the
+        // texture first: worker clears any old rejection before publishing it.
+        const bool textureReady = captureReadyGen_.load(std::memory_order_acquire) == generation;
+        const bool rejected = openingRejectedCaptureGen_.load(std::memory_order_acquire) == generation;
+        const bool retried = openingRetriedGen_.load(std::memory_order_acquire) == generation;
+        const bool failed = openingFailedCaptureGen_.load(std::memory_order_acquire) == generation;
+        if (openingCaptureExhausted(failed, textureReady, rejected, retried)) {
+            return OpeningGeniePreparation::Unavailable;
+        }
+        if (textureReady && !rejected && renderRes_.ok && renderRes_.ahb &&
+            renderRes_.generation == generation && now - renderRes_.queuedNs <= 34'000'000) {
+            return OpeningGeniePreparation::Ready;
+        }
         return OpeningGeniePreparation::Pending;
     }
 
@@ -1692,6 +1746,7 @@ private:
         uCropHLoc_ = gles_.getUniformLocation(program_, "uCropH");
         uBlurPxLoc_ = gles_.getUniformLocation(program_, "uBlurPx");
         uOpeningLoc_ = gles_.getUniformLocation(program_, "uOpening");
+        uEdgeFeatherLoc_ = gles_.getUniformLocation(program_, "uEdgeFeather");
         if (aPosLoc_ < 0 || uTexLoc_ < 0) return false;
 
         eglReady_ = true;
@@ -1943,6 +1998,7 @@ private:
         gles_.uniform1f(uCropHLoc_, cropH);
         gles_.uniform1f(uBlurPxLoc_, g.blurPx);
         gles_.uniform1f(uOpeningLoc_, g.opening ? 1.f : 0.f);
+        gles_.uniform1f(uEdgeFeatherLoc_, openingEdgeFeatherPx(g));
         gles_.enableVertexAttribArray(static_cast<GLuint>(aPosLoc_));
         gles_.vertexAttribPointer(static_cast<GLuint>(aPosLoc_), 2, GL_FLOAT, GL_FALSE, 0, quad);
         gles_.drawArrays(GL_TRIANGLE_STRIP, 0, 4);
@@ -2102,7 +2158,12 @@ private:
                                        g.botCenterX - g.botWidth * .5f);
         const float maxRight = std::max(g.topCenterX + g.topWidth * .5f,
                                         g.botCenterX + g.botWidth * .5f);
-        constexpr float kPad = 4.f;
+        // Include the full feather in both the drawn quad and its dirty rect.
+        const float feather = openingEdgeFeatherPx(g);
+        const float maxSlope = (std::abs(g.botCenterX - g.topCenterX) +
+                                .5f * std::abs(g.botWidth - g.topWidth)) /
+                               std::max(1.f, g.botY - g.topY);
+        const float kPad = 4.f + feather * 2.1f * std::hypot(1.f, maxSlope);
         const int qLeft = std::clamp(static_cast<int>(std::floor(minLeft - kPad)), 0, fboW);
         const int qRight = std::clamp(static_cast<int>(std::ceil(maxRight + kPad)), qLeft, fboW);
         const int qTop = std::clamp(static_cast<int>(std::floor(g.topY - kPad)), 0, fboH);
@@ -2336,7 +2397,7 @@ private:
     GLint uRadiusLoc_{-1};
     GLint uAlphaLoc_{-1};
     GLint uCropTopLoc_{-1};
-    GLint uCropHLoc_{-1}, uBlurPxLoc_{-1}, uOpeningLoc_{-1};
+    GLint uCropHLoc_{-1}, uBlurPxLoc_{-1}, uOpeningLoc_{-1}, uEdgeFeatherLoc_{-1};
 
     AHardwareBuffer* capAhb_{nullptr};
     EGLImageKHR capImage_{EGL_NO_IMAGE_KHR};

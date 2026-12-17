@@ -1,14 +1,20 @@
 package dev.island.iosanim.hooks;
 
 import android.animation.ValueAnimator;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.PixelFormat;
+import android.graphics.drawable.Drawable;
+import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
-import android.graphics.RenderNode;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.view.PixelCopy;
 import android.view.View;
 import android.view.WindowManager;
 
@@ -24,28 +30,31 @@ final class NotificationOpenGather {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AtomicReference<Capture> pending = new AtomicReference<>();
+    private final Paint imagePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
 
     static final class Capture {
-        final WeakReference<View> window, owner;
+        final WeakReference<View> window, owner, root;
         final String packageName;
         final long preparedAt;
-        final RenderNode recording;
+        volatile Bitmap pixels; // Written once, before the original view is hidden.
         final PillRect start, end;
         final RectF drawRect = new RectF();
         final Path clip = new Path();
         volatile NotificationOpenGatherMotion.Timeline timeline;
-        boolean openEvent; // Main thread only.
-        boolean nativeCollapse; // Main thread only.
-        volatile long nativeCollapseStartedNs;
+        final int offsetX, offsetY;
+        Drawable visual; // Main thread only.
+        int frames;
         boolean playing; // Main thread only.
 
-        Capture(View window, View owner, String packageName, long now, RenderNode recording,
-                PillRect start, PillRect end) {
+        Capture(View window, View owner, View root, int offsetX, int offsetY,
+                String packageName, long now, PillRect start, PillRect end) {
             this.window = new WeakReference<>(window);
             this.owner = new WeakReference<>(owner);
+            this.root = new WeakReference<>(root);
+            this.offsetX = offsetX;
+            this.offsetY = offsetY;
             this.packageName = packageName;
             this.preparedAt = now;
-            this.recording = recording;
             this.start = start;
             this.end = end;
         }
@@ -54,9 +63,11 @@ final class NotificationOpenGather {
     boolean prepare(View window, View owner, View container, String packageName, PillRect drawn,
             Rect compact) {
         cancel();
-        if (window.getRootView().getLayoutParams() instanceof WindowManager.LayoutParams lp
+        View root = window.getRootView();
+        if (root.getLayoutParams() instanceof WindowManager.LayoutParams lp
                 && (lp.flags & WindowManager.LayoutParams.FLAG_SECURE) != 0) return false;
-        if (packageName.isEmpty() || !ValueAnimator.areAnimatorsEnabled() || !window.isHardwareAccelerated()
+        if (Build.VERSION.SDK_INT < 34 || packageName.isEmpty()
+                || !ValueAnimator.areAnimatorsEnabled() || !window.isHardwareAccelerated()
                 || !window.isShown() || !owner.isShown() || container.getWidth() <= 0
                 || container.getHeight() <= 0 || !NotificationOpenGatherMotion.valid(drawn)
                 || drawn.alpha < .5f) return false;
@@ -69,25 +80,41 @@ final class NotificationOpenGather {
         PillRect end = NotificationOpenGatherMotion.compactTarget(drawn, compact == null ? null
                 : new PillRect(compact.left, compact.top, compact.right, compact.bottom, 0f, 1f), density);
         if (end == null) return false;
-        RenderNode node = new RenderNode("IslandNotificationOpenGather");
-        node.setPosition(0, 0, width, height);
         int[] origin = new int[2];
-        int[] containerPosition = new int[2];
+        int[] rootPosition = new int[2];
+        root.getLocationInWindow(rootPosition);
         window.getLocationInWindow(origin);
-        container.getLocationInWindow(containerPosition);
-        Canvas recording = node.beginRecording(width, height);
-        try {
-            recording.translate(containerPosition[0] - origin[0] - left,
-                    containerPosition[1] - origin[1] - top);
-            container.draw(recording);
-        } finally {
-            node.endRecording();
-        }
-        if (!node.hasDisplayList()) return false;
-        Capture capture = new Capture(window, owner, packageName, SystemClock.uptimeMillis(), node,
-                new PillRect(left, top, left + width, top + height, Math.min(28f * density, height * .5f), 1f),
-                end);
+        Rect crop = new Rect(origin[0] + left, origin[1] + top,
+                origin[0] + left + width, origin[1] + top + height);
+        Rect source = new Rect(rootPosition[0], rootPosition[1],
+                rootPosition[0] + root.getWidth(), rootPosition[1] + root.getHeight());
+        if (!source.contains(crop) || (long) width * height > 2_000_000L) return false;
+        float radius = Math.min(Math.max(0f, drawn.cornerRadius), height * .5f);
+        Capture capture = new Capture(window, owner, root, origin[0] - rootPosition[0],
+                origin[1] - rootPosition[1], packageName, SystemClock.uptimeMillis(),
+                new PillRect(left, top, left + width, top + height, radius, 1f), end);
         pending.set(capture);
+        try {
+            // PixelCopy freezes the already-composited SystemUI crop. A
+            // RenderNode would still reference children mutated by stock hide.
+            PixelCopy.Request request = PixelCopy.Request.Builder.ofWindow(window)
+                    .setSourceRect(crop).build();
+            PixelCopy.request(request, main::post, result -> {
+                if (pending.get() != capture || !owner.isAttachedToWindow() || !owner.isShown()) return;
+                if (result.getStatus() != PixelCopy.SUCCESS || !hasCardPixels(result.getBitmap())) {
+                    SystemUiOpenTrace.note(SystemUiOpenTrace.Stage.GATHER_PIXELS_REJECTED);
+                    cancel(capture);
+                    return;
+                }
+                Bitmap pixels = result.getBitmap();
+                pixels.prepareToDraw();
+                capture.pixels = pixels;
+                SystemUiOpenTrace.note(SystemUiOpenTrace.Stage.GATHER_PIXELS_READY);
+            });
+        } catch (RuntimeException failure) {
+            cancel(capture);
+            return false;
+        }
         main.postDelayed(() -> {
             if (!capture.playing) cancel(capture);
         }, MAX_PREPARE_AGE_MS);
@@ -96,79 +123,107 @@ final class NotificationOpenGather {
 
     Capture preparedCapture() {
         Capture capture = pending.get();
-        return capture != null && SystemClock.uptimeMillis() - capture.preparedAt <= MAX_PREPARE_AGE_MS
-                && capture.window.get() != null && capture.owner.get() != null ? capture : null;
+        return capture != null && capture.pixels != null
+                && SystemClock.uptimeMillis() - capture.preparedAt <= MAX_PREPARE_AGE_MS
+                && capture.window.get() != null && capture.owner.get() != null
+                && capture.root.get() != null ? capture : null;
     }
 
     void accept(Capture capture, NotificationOpenGatherMotion.Timeline timeline) {
         if (preparedCapture() != capture || capture.timeline != null) return;
         capture.timeline = timeline;
-        main.post(() -> startIfReady(capture));
-    }
 
-    void useNativeCollapse(View owner) {
-        Capture capture = preparedCapture();
-        if (capture != null && capture.owner.get() == owner) {
-            capture.nativeCollapse = true;
-            capture.nativeCollapseStartedNs = System.nanoTime();
-        }
     }
 
     boolean onNativeOpen(View owner) {
         Capture capture = preparedCapture();
-        if (capture == null || capture.owner.get() != owner || capture.nativeCollapse) return false;
-        capture.openEvent = true;
-        startIfReady(capture);
+        if (capture == null || capture.owner.get() != owner) return false;
+        return startIfReady(capture);
+    }
+
+    private boolean startIfReady(Capture capture) {
+        NotificationOpenGatherMotion.Timeline timeline = capture.timeline;
+        if (preparedCapture() != capture || timeline == null) return false;
+        if (capture.playing) return true;
+        View root = capture.root.get();
+        long remainingNs = timeline.revealNs() - System.nanoTime();
+        if (remainingNs <= 0L || root == null || !root.isAttachedToWindow() || !root.isShown()) {
+            cancel(capture);
+            return false;
+        }
+        // Root overlay survives the owner being hidden by the original method.
+        // No extra window or input target; SystemUI remains above the app leash.
+        Drawable visual = new Drawable() {
+            @Override public void draw(Canvas canvas) {
+                try {
+                    drawGather(capture, root, canvas);
+                } catch (RuntimeException error) {
+                    cancel(capture);
+                }
+            }
+            @Override public void setAlpha(int alpha) {}
+            @Override public void setColorFilter(ColorFilter filter) {}
+            @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+        };
+        visual.setBounds(0, 0, root.getWidth(), root.getHeight());
+        capture.visual = visual;
+        capture.playing = true;
+        try {
+            root.getOverlay().add(visual);
+        } catch (RuntimeException failure) {
+            cancel(capture);
+            return false;
+        }
+        root.postOnAnimation(new Runnable() {
+            @Override public void run() {
+                if (pending.get() != capture || !root.isAttachedToWindow()
+                        || System.nanoTime() >= timeline.revealNs()) {
+                    cancel(capture);
+                    return;
+                }
+                visual.invalidateSelf();
+                root.postOnAnimation(this);
+            }
+        });
+        main.postDelayed(() -> cancel(capture), (remainingNs + 999_999L) / 1_000_000L + 32L);
         return true;
     }
 
-    private void startIfReady(Capture capture) {
-        NotificationOpenGatherMotion.Timeline timeline = capture.timeline;
-        if (preparedCapture() != capture || timeline == null || !capture.openEvent
-                || capture.nativeCollapse || capture.playing) return;
-        long remainingNs = timeline.revealNs() - System.nanoTime();
-        if (remainingNs <= 0L) {
-            cancel(capture);
-            return;
+    private static boolean hasCardPixels(Bitmap bitmap) {
+        int[] samples = new int[13 * 7];
+        int count = 0;
+        for (int i = 1; i <= 7; ++i) {
+            int y = bitmap.getHeight() * i / 8;
+            for (int j = 2; j <= 14; ++j) {
+                int x = bitmap.getWidth() * j / 16;
+                samples[count++] = bitmap.getPixel(x, y);
+            }
         }
-        View window = capture.window.get();
-        if (window == null || !window.isAttachedToWindow()) {
-            cancel(capture);
-            return;
-        }
-        capture.playing = true;
-        window.invalidate();
-        main.postDelayed(() -> cancel(capture), (remainingNs + 999_999L) / 1_000_000L);
+        return NotificationOpenGatherMotion.hasVisibleCardDetail(samples);
     }
 
-    void draw(Object host, Canvas canvas) {
-        Capture capture = pending.get();
-        if (capture == null || !capture.playing || capture.window.get() != host) return;
+    private void drawGather(Capture capture, View root, Canvas canvas) {
+        Bitmap pixels = capture.pixels;
+        if (pending.get() != capture || pixels == null || !capture.playing
+                || !canvas.isHardwareAccelerated()) return;
         NotificationOpenGatherMotion.Timeline timeline = capture.timeline;
-        if (timeline == null) return;
-        View window = (View) host;
         float elapsed = timeline.elapsedMsAt(System.nanoTime());
-        if (!canvas.isHardwareAccelerated() || !window.isAttachedToWindow()
-                || elapsed >= timeline.totalMs()) {
-            cancel(capture);
-            return;
-        }
+        if (!root.isAttachedToWindow() || elapsed >= timeline.totalMs()) return;
         PillRect pose = NotificationOpenGatherMotion.sample(capture.start, capture.end,
                 elapsed, timeline.gatherMs());
-        capture.drawRect.set(pose.left, pose.top, pose.right, pose.bottom);
+        capture.drawRect.set(pose.left + capture.offsetX, pose.top + capture.offsetY,
+                pose.right + capture.offsetX, pose.bottom + capture.offsetY);
         capture.clip.rewind();
         capture.clip.addRoundRect(capture.drawRect, pose.cornerRadius, pose.cornerRadius, Path.Direction.CW);
         int save = canvas.save();
         try {
             canvas.clipPath(capture.clip);
-            canvas.translate(pose.left, pose.top);
-            canvas.scale(pose.width() / capture.start.width(), pose.height() / capture.start.height());
-            capture.recording.setAlpha(pose.alpha);
-            canvas.drawRenderNode(capture.recording);
+            imagePaint.setAlpha(Math.round(255f * pose.alpha));
+            canvas.drawBitmap(pixels, null, capture.drawRect, imagePaint);
         } finally {
             canvas.restoreToCount(save);
         }
-        window.postInvalidateOnAnimation();
+        if (capture.frames++ == 0) SystemUiOpenTrace.note(SystemUiOpenTrace.Stage.GATHER_FIRST_DRAW);
     }
 
     void cancel() {
@@ -178,8 +233,14 @@ final class NotificationOpenGather {
 
     private void cancel(Capture capture) {
         if (pending.compareAndSet(capture, null)) {
-            View window = capture.window.get();
-            if (window != null) window.postInvalidateOnAnimation();
+            Runnable cleanup = () -> {
+                View root = capture.root.get();
+                if (root != null && capture.visual != null) root.getOverlay().remove(capture.visual);
+                if (capture.frames > 0) SystemUiOpenTrace.note(SystemUiOpenTrace.Stage.GATHER_LAST_DRAW);
+                capture.visual = null;
+            };
+            if (Looper.getMainLooper().isCurrentThread()) cleanup.run();
+            else main.post(cleanup);
         }
     }
 }

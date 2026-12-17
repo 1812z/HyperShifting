@@ -19,9 +19,21 @@ inline float openingProjectionBlur(float desiredPx, float peakPx, bool hasPresen
     return desiredPx + (peakPx - desiredPx) * carry;
 }
 
-inline float openingHoldLimitMs(float revealBudgetMs, bool earlyTrigger = false) {
+// Edge coverage follows foreground blur, but never consumes a thin opening
+// pose or adds work to the already-sharp animation tail.
+inline float openingEdgeFeatherPx(const GenieWarp& warp) {
+    if (!warp.opening) return 0.f;
+    return std::max(0.f, std::min({.52f * warp.blurPx, 18.f,
+                                  .20f * (warp.botY - warp.topY),
+                                  .15f * std::min(warp.topWidth, warp.botWidth)}));
+}
+
+inline float openingHoldLimitMs(float revealBudgetMs, bool earlyTrigger = false,
+                                bool hasGather = true, int triggerPercent = 0) {
     // Avoid compressing a short incoming sequence into a few wide jumps.
-    return std::clamp(revealBudgetMs - 112.f, 0.f, earlyTrigger ? 52.f : 36.f);
+    const float gatherCap = earlyTrigger ? (triggerPercent > 70
+            ? 52.f - (triggerPercent - 70) * 1.2f : 52.f) : 36.f;
+    return std::clamp(revealBudgetMs - 112.f, 0.f, hasGather ? gatherCap : 28.f);
 }
 
 inline bool maskRawOpeningLayer(bool cardTilt, bool hasGather, bool revealCommitted,
@@ -31,6 +43,13 @@ inline bool maskRawOpeningLayer(bool cardTilt, bool hasGather, bool revealCommit
         (layer != app && layer != hero) || anchor <= 0 || gatherMs <= 0.f) return false;
     return now >= anchor - 100'000'000 &&
            now < anchor + static_cast<int64_t>((gatherMs + revealHoldMs) * 1e6f);
+}
+
+// A retry clears textureReady before it is queued. Until the new texture
+// arrives, a rejection can only describe the *old* texture, not the retry.
+inline bool openingCaptureExhausted(bool captureFailed, bool textureReady,
+                                    bool rejected, bool retried) {
+    return captureFailed || (textureReady && rejected && retried);
 }
 
 inline float openingProjectionLeadMs(float frameIntervalMs) {

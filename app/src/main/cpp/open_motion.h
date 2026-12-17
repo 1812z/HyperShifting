@@ -21,6 +21,9 @@ struct OpenMotionConfig {
     OpeningRate openingRate{};
     int openTriggerPercent{};  // Optional extension; zero keeps the legacy tail timing.
 
+    int shellTaskId{}; // Authenticated v4 extension; never sufficient by itself.
+    bool shellTail{}; // Enabled only after Home verifies the exact opening task.
+
     float scale() const { return timeScale > 0.f ? timeScale : 1.f; }
 
     // Shared with SystemUI. Compact launches have no expanded notification to fold.
@@ -85,7 +88,7 @@ public:
     FlightFrame sample(float elapsedMs, float revealBudgetMs = 0.f) const;
     float durationMs() const;
     int64_t startNs(int64_t firstFrameNs, int64_t requestedNs) const;
-    float revealBudgetMs(int64_t startedNs, int64_t requestedNs) const;
+    float revealBudgetMs(int64_t startedNs, int64_t requestedNs, float captureWaitMs = 0.f) const;
 
 private:
     OpenMotionConfig config_{};

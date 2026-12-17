@@ -1,6 +1,7 @@
 #include "frame_hook.h"
 
 #include <algorithm>
+#include <atomic>
 #include <android/log.h>
 #include <cmath>
 #include <cstring>
@@ -41,6 +42,26 @@ void* originalApply{};
 bool verifiedStockOpeningBlur{};
 thread_local uint64_t lastStockHoldLogged{};
 thread_local uint64_t lastRawOpenMaskLogged{};
+std::atomic<uint64_t> backdropSample{};
+thread_local uint64_t lastBackdropClearLogged{};
+
+int carriedBackdrop(const uint8_t* data, uint64_t generation) {
+    if (!verifiedStockOpeningBlur) return 0;
+    uint64_t previous = backdropSample.load(std::memory_order_relaxed);
+    uint32_t present;
+    int32_t radius;
+    std::memcpy(&present, data + 0x28, sizeof(present));
+    std::memcpy(&radius, data + 0x2c, sizeof(radius));
+    // OEM may update blur in one pack then omit the property in a following
+    // geometry pack, including on another render thread. Never cross epochs.
+    if (present == 1 && radius >= 0 && radius <= 512) {
+        const uint64_t next = generation << 10 | static_cast<uint64_t>(radius);
+        while ((previous >> 10) <= generation &&
+               !backdropSample.compare_exchange_weak(previous, next, std::memory_order_relaxed)) {}
+        return 0;
+    }
+    return present == 0 && (previous >> 10) == generation ? previous & 1023 : 0;
+}
 
 struct ElementOrder {
     void (*setRelativeLayer)(void*, const void*, const void*, int32_t);
@@ -345,14 +366,22 @@ bool applyIslandOpenParams(void* transaction, uint8_t* data, ScopedStockOpeningB
     if (output.preserveAppTransform || !activeIslandOpen(&current) ||
         current.generation != gate.generation) return false;
     if (!writeLayer(transaction, data, layer, output.app, false)) return maskRawLayer();
-    if (gate.cardTilt && output.genie.active && output.app.alpha == 0.f) {
-        // Stock Home can apply backdrop blur even with app alpha zero.
-        // Hold only this exact opening app leash's backdrop until reveal.
-        const int held = stockBlur.holdClear(data, verifiedStockOpeningBlur);
+    if (gate.cardTilt) {
+        // Scale only the verified backdrop field of this exact opening app surface.
+        const int remembered = output.openingBackdropTail ? carriedBackdrop(data, gate.generation) : 0;
+        const int held = stockBlur.applyFraction(data, verifiedStockOpeningBlur,
+                output.openingBackdropFraction, remembered);
+        if (output.openingBackdropTail && held && output.openingBackdropFraction == 0.f &&
+            layer.native.width > .55f * layer.sourceWidth && lastBackdropClearLogged != gate.generation) {
+            lastBackdropClearLogged = gate.generation;
+            noteOpenDiag(OpenDiag::StockBackgroundClear, held);
+        }
         if (held && lastStockHoldLogged != gate.generation) {
             lastStockHoldLogged = gate.generation;
             noteOpenDiag(OpenDiag::StockBackgroundHeld, held);
         }
+    }
+    if (gate.cardTilt && output.genie.active && output.app.alpha == 0.f) {
         // The worker may prepare the app texture but must not touch any
         // visible layer while SystemUI gathers its notification.
         prepareOpeningGenie(gate.generation, layer.surface, output.app, output.genie,
@@ -384,6 +413,7 @@ bool applyIslandOpenParams(void* transaction, uint8_t* data, ScopedStockOpeningB
         if (output.app.alpha > 0.f) {
             setOpeningLiveBlur(transaction, layer.surface, layer.id, gate.generation, 0.f,
                                layer.sourceWidth, output.app.width);
+            confirmLiveTail(gate.generation);
         }
     }
     if (!gate.cardTilt) {

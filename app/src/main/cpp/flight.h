@@ -56,6 +56,9 @@ struct FlightFrame {
     float seedOverlapMs{};
     // Positive only while opening waits for the old notification to gather.
     float openingRevealInMs{};
+    // Multiplier for the verified stock opening backdrop, separate from window blur.
+    float openingBackdropFraction{1.f};
+    bool openingBackdropTail{};
     // Optional next compositor pose; current app bounds and handoff stay authoritative.
     GenieWarp openingNextWarp{};
     // The initial app sample marks the handoff transaction for both surfaces.
@@ -88,7 +91,8 @@ bool stepStandaloneGenie(uint64_t generation, WindowFrame* app, GenieWarp* genie
 // starts growing out of the island.
 bool parseIslandOpen(const AParcel* reply, OpenMotionConfig& config, bool& log);
 bool startIslandOpen(const OpenMotionConfig& config, bool log, const LauncherElement& element,
-                     int64_t acceptedNs);
+                     int64_t acceptedNs, AIBinder* proxy, int32_t taskId);
+void confirmLiveTail(uint64_t generation);
 bool activeIslandOpen(FlightGate* gate);
 bool sampleIslandOpen(uint64_t generation, uintptr_t windowId, float sourceWidth,
                       float sourceHeight, const WindowFrame& original, FlightFrame* output);
